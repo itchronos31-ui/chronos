@@ -10,8 +10,7 @@ struct ChimeNote {
   uint16_t durationMs;
 };
 
-// Independent, non-blocking chime player for one lab's speaker (one PAM8403 channel). Call
-// update() every loop. (Named Buzzer from when the outputs drove piezo buzzers.)
+// Non-blocking chime player for the speaker (one PAM8403 channel). Call update() every loop. (Named Buzzer from when the outputs drove piezo buzzers.)
 class Buzzer {
 public:
   void begin(uint8_t pin, uint8_t ledcChannel);
@@ -46,27 +45,22 @@ private:
   const ChimeNote *melodyFor(ChimeStyle style, uint8_t &lenOut);
 };
 
-// Owns the two lab speakers and the shared volume setting. The Buzzer objects
-// are Core-0-owned (see main.cpp's Core 0/Core 1 split); every other method below must only
+// Owns the speaker and the volume setting. The Buzzer object is Core-0-owned (see main.cpp's Core 0/Core 1 split); every other method below must only
 // be called from Core 0 (timeAlarmTask). Core 1 (the UI task/menu) may only call
 // requestTestBeep(), which hands off to Core 0 via serviceRequests() instead of touching the
-// Buzzer objects directly.
+// Buzzer object directly.
 class BuzzerManager {
 public:
   void begin();
   void update();
 
-  Buzzer &lab1() { return lab1_; }
-  Buzzer &lab2() { return lab2_; }
+  bool isRinging() const { return speaker_.isRinging(); }
+  void start(ChimeStyle style, uint16_t durationSec) { speaker_.start(style, durationSec); }
+  void stop() { speaker_.stop(); }
 
-  void startLab1(ChimeStyle style, uint16_t durationSec) { lab1_.start(style, durationSec); }
-  void startLab2(ChimeStyle style, uint16_t durationSec) { lab2_.start(style, durationSec); }
-  void stopAll();
-
-  // Thread-safe: callable from Core 1 to request a short diagnostic test tone on the given
-  // lab (0 or 1). Only records the request; serviceRequests() (Core 0) does the actual
-  // speaker start.
-  void requestTestBeep(uint8_t labIndex);
+  // Thread-safe: callable from Core 1 to request a short diagnostic test tone. Only records
+  // the request; serviceRequests() (Core 0) does the actual speaker start.
+  void requestTestBeep();
   // Thread-safe: callable from any core. Takes effect immediately, even mid-note, and
   // persists to NVS.
   void setVolume(uint8_t percent); // 0-100
@@ -75,10 +69,9 @@ public:
   void serviceRequests();
 
 private:
-  Buzzer lab1_;
-  Buzzer lab2_;
+  Buzzer speaker_;
 
   SemaphoreHandle_t requestMutex_ = nullptr;
   Preferences prefs_;
-  int8_t testBeepRequestLab_ = -1; // -1 = none, else 0/1
+  bool testBeepRequested_ = false;
 };

@@ -7,7 +7,9 @@
 #include "buzzer_manager.h"
 #include "display_manager.h"
 #include "button_manager.h"
-#include "lab_names.h"
+#include "lab_name.h"
+#include "wifi_link.h"
+#include "cloud_sync.h"
 
 enum UiScreen : uint8_t {
   SCR_CLOCK = 0,
@@ -23,7 +25,8 @@ enum UiScreen : uint8_t {
   SCR_DIAG_MENU,
   SCR_DIAG_GPS,
   SCR_DIAG_BRIGHTNESS,
-  SCR_DIAG_VOLUME
+  SCR_DIAG_VOLUME,
+  SCR_DIAG_WIFI
 };
 
 enum AlarmEditField : uint8_t {
@@ -39,11 +42,12 @@ enum AlarmEditField : uint8_t {
 
 // Top-level interactive UI state machine: handles button input, menu navigation, alarm
 // editing wizard, time/date settings and diagnostics — then renders via DisplayManager and
-// mirrors the menu across both lab viewports (both labs share the one physical keypad).
+// draws it on the display.
 class UiMenu {
 public:
   void begin(AlarmManager *alarms, TimeManager *time, BuzzerManager *buzzers,
-             DisplayManager *display, LabNames *labNames);
+             DisplayManager *display, LabName *labName, WifiLink *network,
+             CloudSync *cloud);
 
   // Call every UI tick (~30-60Hz is plenty) with the latest button event. `isRepeat` marks
   // held-button auto-repeat; list menus ignore it so they only move on deliberate presses,
@@ -61,7 +65,9 @@ private:
   TimeManager *time_ = nullptr;
   BuzzerManager *buzzers_ = nullptr;
   DisplayManager *display_ = nullptr;
-  LabNames *labNames_ = nullptr;
+  LabName *labName_ = nullptr;
+  WifiLink *network_ = nullptr;
+  CloudSync *cloud_ = nullptr;
 
   UiScreen screen_ = SCR_CLOCK;
 
@@ -69,8 +75,7 @@ private:
   // TIME_MENU / DIAG_MENU).
   int8_t cursor_ = 0;
 
-  AlarmTarget editTarget_ = TARGET_LAB1;
-  uint8_t editSlotUi_ = 1; // 1-MAX_ALARMS_PER_LAB
+  uint8_t editSlotUi_ = 1; // 1-MAX_ALARMS
   Alarm editBuffer_;
   AlarmEditField editField_ = FIELD_STATUS;
   uint8_t editDayCursor_ = 0; // for custom day toggle screen
@@ -79,6 +84,11 @@ private:
   // Time settings scratch state.
   DateTime manualEdit_ = DateTime((uint32_t)0);
   uint8_t manualField_ = 0; // 0=Y 1=Mo 2=D 3=H 4=Mi
+
+  // Short full-screen notice drawn over the current screen (any button dismisses it).
+  char message_[2][24] = {};
+  unsigned long messageUntilMs_ = 0;
+  bool messageShowing() const { return messageUntilMs_ && (long)(millis() - messageUntilMs_) < 0; }
 
   void goTo(UiScreen s) { screen_ = s; cursor_ = 0; }
 
@@ -95,6 +105,10 @@ private:
   void renderDiagGps();
   void renderDiagBrightness();
   void renderDiagVolume();
+  void renderDiagWifi();
+  // Saves editBuffer_ to its slot and queues it for cloud upload. Returns false (and shows a
+  // "not saved" message) if another alarm in the lab already rings at that time and day.
+  bool savePanelAlarm();
 
   void handleMainMenu(ButtonEvent evt);
   void handleAlarmSlot(ButtonEvent evt);
@@ -109,4 +123,5 @@ private:
   void handleDiagGps(ButtonEvent evt);
   void handleDiagBrightness(ButtonEvent evt);
   void handleDiagVolume(ButtonEvent evt);
+  void handleDiagWifi(ButtonEvent evt);
 };

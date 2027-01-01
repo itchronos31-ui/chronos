@@ -5,18 +5,18 @@
 #include <Preferences.h>
 #include "config.h"
 
-// Data needed to render one lab's clock viewport. Layout is 3 stacked sections:
-// header marquee (top, size 2, yellow, scrolling, identical on both panels) /
-// big time (middle, size 4, red) / footer (bottom, size 2, blue, each panel's own label).
+// Data needed to render the clock screen. Layout is 3 stacked sections:
+// header marquee (top, size 2, yellow, scrolling) / big time (middle, size 4, green) /
+// footer (bottom, size 2, blue, the lab name).
 struct LabScreenData {
   const char *timeHM;        // "12:30" (no seconds — doesn't fit at size 4 on 128px wide)
-  const char *footerText;    // "COMLAB 1" / "COMLAB 2"
+  const char *footerText;    // lab name, e.g. "COMLAB 1"
   bool gpsLocked;
   bool rtcPresent;
 };
 
-// Wraps the ESP32-HUB75-MatrixPanel-DMA driver and draws the two independent lab viewports
-// side-by-side on the single chained virtual canvas.
+// Wraps the ESP32-HUB75-MatrixPanel-DMA driver and draws the clock, alarm banner and menus on
+// the single 128x64 display.
 class DisplayManager {
 public:
   bool begin();
@@ -24,19 +24,18 @@ public:
   void setBrightness(uint8_t brightness); // 1-255, persists to NVS immediately
   uint8_t getBrightness() const { return currentBrightness_; }
   // Thread-safe: queues a brightness change that the display task applies in its next show().
-  // The web task must use this, not setBrightness(), because the library rewrites the DMA
+  // The cloud sync task must use this, not setBrightness(), because the library rewrites the DMA
   // buffer when brightness changes, which would race the display task drawing into it.
   void requestBrightness(uint8_t brightness) { pendingBrightness_ = brightness; }
   void clear(); // clears the off-screen frame (not the panel itself)
   void show();  // pushes only the pixels that changed since the last show() to the panel
 
-  void drawClockScreen(uint8_t labIndex, const LabScreenData &data);
-  void drawAlarmActive(uint8_t labIndex, const char *bannerText, bool flashOn);
+  void drawClockScreen(const LabScreenData &data);
+  void drawAlarmActive(const char *bannerText, bool flashOn);
 
-  // Generic scrollable menu list rendering for one lab viewport. Since both labs share the
-  // one physical keypad, callers draw the same menu on both (labIndex 0 and 1) each frame.
-  void drawMenuLines(uint8_t labIndex, const char *title, const char *const *lines,
-                      uint8_t lineCount, int8_t selectedLine);
+  // Generic scrollable menu list.
+  void drawMenuLines(const char *title, const char *const *lines, uint8_t lineCount,
+                     int8_t selectedLine);
 
   uint16_t color565(uint8_t r, uint8_t g, uint8_t b) const;
 
@@ -55,7 +54,4 @@ private:
   Preferences prefs_;
   uint8_t currentBrightness_ = DEFAULT_BRIGHTNESS;
   volatile int16_t pendingBrightness_ = -1; // -1 = none; see requestBrightness()
-  int16_t labOffsetX(uint8_t labIndex) const {
-    return labIndex == 0 ? LAB1_X_OFFSET : LAB2_X_OFFSET;
-  }
 };
