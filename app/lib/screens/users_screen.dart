@@ -262,6 +262,12 @@ class _UserEditScreenState extends State<UserEditScreen> {
             const SizedBox(height: 8),
             TextFormField(
               controller: _role,
+              // A superintendent who can't approve would leave every alarm waiting.
+              onChanged: (v) {
+                if (v.trim().toLowerCase() == 'superintendent') {
+                  setState(() => _canApprove = true);
+                }
+              },
               maxLength: 24,
               textCapitalization: TextCapitalization.words,
               decoration: const InputDecoration(

@@ -10,7 +10,9 @@ import 'alarm_edit_screen.dart';
 /// ring, and each alarm shows where it stands.
 class AlarmsScreen extends StatefulWidget {
   final Profile profile;
-  const AlarmsScreen({super.key, required this.profile});
+  final VoidCallback?
+  onOpenApprovals; // superintendents: go to the Approvals tab
+  const AlarmsScreen({super.key, required this.profile, this.onOpenApprovals});
 
   @override
   State<AlarmsScreen> createState() => _AlarmsScreenState();
@@ -18,21 +20,11 @@ class AlarmsScreen extends StatefulWidget {
 
 class _AlarmsScreenState extends State<AlarmsScreen> {
   late final Stream<List<Alarm>> _stream = Repo.alarmsStream();
-  String _labName = 'COMLAB 1';
 
   @override
   void initState() {
     super.initState();
-    _loadLabName();
-  }
-
-  Future<void> _loadLabName() async {
-    try {
-      final n = await Repo.labName();
-      if (mounted) setState(() => _labName = n);
-    } catch (_) {
-      /* keep the default */
-    }
+    Repo.loadLabName().catchError((_) {}); // keeps the default when offline
   }
 
   Future<void> _openEditor(List<Alarm> all, {Alarm? alarm}) async {
@@ -64,20 +56,19 @@ class _AlarmsScreenState extends State<AlarmsScreen> {
         final all = snap.data ?? const <Alarm>[];
         return Scaffold(
           appBar: AppBar(
-            title: Text('$_labName alarms'),
+            title: ValueListenableBuilder<String>(
+              valueListenable: Repo.currentLabName,
+              builder: (_, name, _) => Text('$name alarms'),
+            ),
             actions: [
-              if (snap.hasData)
+              // Only worth showing when the clock's slots are nearly used up.
+              if (all.length >= maxAlarms - 5)
                 Center(
                   child: Padding(
-                    padding: const EdgeInsets.only(right: 8),
-                    child: Text('${all.length}/$maxAlarms'),
+                    padding: const EdgeInsets.only(right: 16),
+                    child: Text('${all.length} of $maxAlarms used'),
                   ),
                 ),
-              IconButton(
-                tooltip: 'Refresh lab name',
-                onPressed: _loadLabName,
-                icon: const Icon(Icons.refresh),
-              ),
             ],
           ),
           floatingActionButton: FloatingActionButton.extended(
@@ -104,7 +95,8 @@ class _AlarmsScreenState extends State<AlarmsScreen> {
                       count: all
                           .where((a) => a.status == AlarmStatus.pending)
                           .length,
-                      canApprove: widget.profile.canApprove,
+                      profile: widget.profile,
+                      onOpenApprovals: widget.onOpenApprovals,
                     ),
                     Expanded(
                       child: ListView.separated(
@@ -127,8 +119,13 @@ class _AlarmsScreenState extends State<AlarmsScreen> {
 
 class _PendingBanner extends StatelessWidget {
   final int count;
-  final bool canApprove;
-  const _PendingBanner({required this.count, required this.canApprove});
+  final Profile profile;
+  final VoidCallback? onOpenApprovals;
+  const _PendingBanner({
+    required this.count,
+    required this.profile,
+    this.onOpenApprovals,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -139,12 +136,16 @@ class _PendingBanner extends StatelessWidget {
       color: cs.secondaryContainer,
       child: ListTile(
         dense: true,
+        onTap: profile.canApprove ? onOpenApprovals : null,
         leading: Icon(Icons.hourglass_top, color: cs.onSecondaryContainer),
+        trailing: profile.canApprove ? const Icon(Icons.chevron_right) : null,
         title: Text(
-          canApprove
-              ? '$n waiting for your approval. Review them in the Approvals tab.'
-              : '$n waiting for a superintendent\'s approval. '
-                    'They won\'t ring until approved.',
+          profile.canApprove
+              ? '$n waiting for you. Tap to review.'
+              : profile.isAdmin
+              ? '$n waiting for a superintendent. You can choose who approves '
+                    'in the Users tab.'
+              : '$n waiting for approval.',
           style: TextStyle(color: cs.onSecondaryContainer),
         ),
       ),
@@ -165,14 +166,14 @@ class AlarmStatusLine extends StatelessWidget {
       AlarmStatus.pending => (
         Icons.hourglass_top,
         Colors.orange.shade800,
-        'Waiting for approval - won\'t ring yet',
+        'Waiting for approval',
       ),
       AlarmStatus.rejected => (
         Icons.block,
         cs.error,
         'Rejected${a.reviewedBy.isNotEmpty ? ' by ${a.reviewedBy}' : ''}'
             '${a.reviewNote.isNotEmpty ? ': ${a.reviewNote}' : ''}'
-            ' - edit it to resubmit',
+            '. Change it to send it again.',
       ),
       AlarmStatus.approved => (
         Icons.verified_outlined,
@@ -205,7 +206,7 @@ class _AlarmTile extends StatelessWidget {
     if (!await confirm(
       context,
       title: 'Delete alarm?',
-      message: '${two(a.hour)}:${two(a.minute)}  ${a.label}',
+      message: '${formatTime(context, a.hour, a.minute)}  ${a.label}',
     )) {
       return;
     }
@@ -248,36 +249,23 @@ class _AlarmTile extends StatelessWidget {
         child: ListTile(
           onTap: onTap,
           contentPadding: const EdgeInsets.fromLTRB(16, 4, 4, 4),
-          title: Row(
-            crossAxisAlignment: CrossAxisAlignment.baseline,
-            textBaseline: TextBaseline.alphabetic,
-            children: [
-              Text(
-                '${two(a.hour)}:${two(a.minute)}',
-                style: t.textTheme.headlineSmall?.copyWith(color: dim),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Text(
-                  a.label,
-                  overflow: TextOverflow.ellipsis,
-                  style: t.textTheme.titleMedium?.copyWith(color: dim),
-                ),
-              ),
-            ],
+          title: Text(
+            formatTime(context, a.hour, a.minute),
+            style: t.textTheme.headlineMedium?.copyWith(color: dim),
           ),
           subtitle: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                '${describeDays(a.days)} · ${chimeNames[a.chime]} · ${durationLabel(a.duration)}'
-                '${a.updatedBy.isNotEmpty ? '\nLast edited by ${a.updatedBy}' : ''}',
-                style: TextStyle(color: dim),
+                a.label,
+                overflow: TextOverflow.ellipsis,
+                style: t.textTheme.titleMedium?.copyWith(color: dim),
               ),
-              AlarmStatusLine(alarm: a),
+              Text(describeDays(a.days), style: TextStyle(color: dim)),
+              // Approved is the normal case, so only the exceptions are pointed out.
+              if (a.status != AlarmStatus.approved) AlarmStatusLine(alarm: a),
             ],
           ),
-          isThreeLine: true,
           trailing: Row(
             mainAxisSize: MainAxisSize.min,
             children: [

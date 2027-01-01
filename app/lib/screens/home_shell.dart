@@ -56,7 +56,10 @@ class _HomeShellState extends State<HomeShell> {
     final pages = <(NavigationDestination, Widget)>[
       (
         const NavigationDestination(icon: Icon(Icons.alarm), label: 'Alarms'),
-        AlarmsScreen(profile: p),
+        AlarmsScreen(
+          profile: p,
+          onOpenApprovals: () => setState(() => _index = 1),
+        ),
       ),
       if (p.canApprove)
         (

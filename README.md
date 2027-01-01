@@ -79,10 +79,12 @@ In `include/config.h` set:
 Then build and flash (see *Build & Flash* below). **Diagnostics → Wi-Fi & Cloud** on the panel
 shows the network, IP and whether check-ins work (`Cloud: OK 3s` / `ERROR` / `BAD KEY`).
 
-**Changing the hotspot without reflashing:** if the clock can't join its hotspot for 30 s, it
-opens its own network **`Chronos-Setup`** (password: `WIFI_SETUP_AP_PASSWORD`). Join it from a phone, open
-`http://192.168.4.1` (most phones pop it up automatically), enter the new hotspot name and
-password, and the clock restarts onto it.
+**Changing the hotspot without reflashing:** in the app, an administrator opens **Device → Change
+clock Wi-Fi** next to the clock, enters the setup password (`WIFI_SETUP_AP_PASSWORD`) and picks a
+network. The clock uses the [WiFiManager](https://github.com/tzapu/WiFiManager) library for this: it
+opens a temporary network, **`Chronos-Setup`**, when the app asks or when it can't join its
+hotspot for 30 s. The new password goes straight from the phone to the clock, and is saved only
+once the clock has joined. Without the app, join `Chronos-Setup` and open `http://192.168.4.1`.
 
 ### 3. Android app
 
@@ -355,4 +357,6 @@ tap RESET, release BOOT, then retry.
 - [ ] A Faculty user can manage alarms but has no Users/History/Device tabs.
 - [ ] A Faculty user's new alarm shows "waiting" in the app and `(wait)` on the panel, and
       doesn't ring until a superintendent approves it in the Approvals tab.
-- [ ] With the hotspot off, `Chronos-Setup` appears after 30 s and its page saves new credentials.
+- [ ] With the hotspot off, `Chronos-Setup` appears after 30 s.
+- [ ] Device → Change clock Wi-Fi in the app moves the clock to another network, both while it's
+      online and offline; a wrong password is reported and the old network still works.

@@ -548,6 +548,12 @@ class DemoBackend {
     }
   }
 
+  Future<void> openClockSetup() async {
+    await _latency();
+    _requireAdmin();
+    _log('Opened Wi-Fi setup on the clock');
+  }
+
   Future<void> testSpeaker() async {
     await _latency();
     _requireAdmin();

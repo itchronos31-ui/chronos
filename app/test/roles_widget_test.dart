@@ -1,3 +1,4 @@
+import 'package:chronos_app/models.dart';
 import 'package:chronos_app/repo.dart';
 import 'package:chronos_app/screens/alarm_edit_screen.dart';
 import 'package:chronos_app/screens/home_shell.dart';
@@ -47,21 +48,7 @@ void main() {
       await t.tap(find.text('Add alarm'));
       await t.pumpAndSettle();
       await t.enterText(inEditor(find.byType(TextField)), 'NEW ALARM');
-      FocusManager.instance.primaryFocus?.unfocus(); // hides the cursor handle
-      await t.pumpAndSettle();
-      await t.scrollUntilVisible(
-        find.byIcon(Icons.save),
-        300,
-        scrollable: find
-            .descendant(
-              of: inEditor(find.byType(ListView)),
-              matching: find.byType(Scrollable),
-            )
-            .first,
-      );
-      await t.ensureVisible(find.byIcon(Icons.save));
-      await t.pumpAndSettle();
-      await t.tap(find.byIcon(Icons.save));
+      await t.tap(find.text('Save')); // on screen without scrolling
       await t.pumpAndSettle(const Duration(milliseconds: 300));
       expect(find.text('NEW ALARM'), findsOneWidget);
       expect(
@@ -97,4 +84,65 @@ void main() {
       await t.pumpAndSettle(const Duration(seconds: 1));
     });
   }
+
+  testWidgets('a rejected alarm is resubmitted only after a change', (t) async {
+    t.view.physicalSize = const Size(1080, 2340);
+    t.view.devicePixelRatio = 3;
+    addTearDown(t.view.reset);
+    await t.pumpWidget(
+      const MaterialApp(
+        home: AlarmEditScreen(
+          alarm: Alarm(
+            id: 'x',
+            hour: 10,
+            label: 'ASSEMBLY',
+            status: AlarmStatus.rejected,
+          ),
+        ),
+      ),
+    );
+    await t.tap(find.text('Save'));
+    await t.pump();
+    expect(find.textContaining('This alarm was rejected'), findsOneWidget);
+    expect(find.byType(AlarmEditScreen), findsOneWidget);
+  });
+
+  testWidgets('alarm screens fit a small phone with large text', (t) async {
+    t.view.physicalSize = const Size(640, 1136); // 320 x 568
+    t.view.devicePixelRatio = 2;
+    t.platformDispatcher.textScaleFactorTestValue = 1.3;
+    addTearDown(t.view.reset);
+    addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+    Repo.signInDemo('jdoe');
+    await t.pumpWidget(
+      MaterialApp(
+        home: HomeShell(
+          profile: Repo.demoProfile.value!,
+          onProfileChanged: () {},
+        ),
+      ),
+    );
+    await t.pumpAndSettle(const Duration(milliseconds: 300));
+    await t.tap(find.text('Add alarm'));
+    await t.pumpAndSettle();
+    expect(t.takeException(), isNull); // no overflow
+    expect(find.text('Save').hitTestable(), findsOneWidget);
+  });
+
+  testWidgets('superintendent: the waiting banner opens Approvals', (t) async {
+    Repo.signInDemo('rreyes');
+    await t.pumpWidget(
+      MaterialApp(
+        theme: chronosTheme(),
+        home: HomeShell(
+          profile: Repo.demoProfile.value!,
+          onProfileChanged: () {},
+        ),
+      ),
+    );
+    await t.pumpAndSettle(const Duration(milliseconds: 300));
+    await t.tap(find.textContaining('Tap to review'));
+    await t.pumpAndSettle();
+    expect(find.text('Approve').hitTestable(), findsWidgets);
+  });
 }

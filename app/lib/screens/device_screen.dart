@@ -6,6 +6,7 @@ import 'package:intl/intl.dart';
 import '../models.dart';
 import '../repo.dart';
 import '../widgets.dart';
+import 'clock_wifi_screen.dart';
 
 /// Admin: the clock's live status (from its check-ins), lab name, clock settings and the
 /// speaker test. Settings are stored in Supabase; the clock picks them up within ~15 seconds.
@@ -104,6 +105,20 @@ class _DeviceScreenState extends State<DeviceScreen> {
                       ),
                     ),
                   for (final d in _devices) _StatusCard(device: d),
+                  _section(context, 'Wi-Fi', [
+                    OutlinedButton.icon(
+                      icon: const Icon(Icons.wifi),
+                      label: const Text('Change clock Wi-Fi'),
+                      onPressed: () => Navigator.push(
+                        context,
+                        MaterialPageRoute<void>(
+                          builder: (_) => ClockWifiScreen(
+                            clockOnline: _devices.any((d) => d.online),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ]),
                   _section(context, 'Lab name (clock footer)', [
                     Row(
                       children: [

@@ -193,15 +193,15 @@ enum ChimeStyle : uint8_t {
 // =====================================================================================
 // The board connects to this network as a normal client (it needs internet through it to
 // reach Supabase). Turn on a phone hotspot (or use the lab router) with these credentials, or
-// enter different ones on the setup page below, which stores them in NVS.
+// give the clock a different network from the Android app (stored in NVS).
 #define WIFI_DEFAULT_SSID "Chronos-Hotspot"
 // WIFI_DEFAULT_PASSWORD is in secrets.h.
 #define WIFI_HOSTNAME "chronos"
 #define WIFI_TX_POWER WIFI_POWER_11dBm // lower = less supply sag; raise for more range
-// If the hotspot can't be joined for this long, the board also opens its own setup network.
-// Join it from a phone and open http://192.168.4.1 to enter a different hotspot name and
-// password. The board keeps retrying the hotspot meanwhile and closes the setup network once
-// it's connected.
+// If the hotspot can't be joined for this long, the WiFiManager setup network opens. Set the
+// new network in the Android app (Device > Change clock Wi-Fi) or a browser at
+// http://192.168.4.1. The board keeps retrying the hotspot meanwhile and closes the setup
+// network once it's connected. The app looks for this exact SSID (app/lib/clock_wifi.dart).
 #define WIFI_CONNECT_TIMEOUT_MS 30000UL
 #define WIFI_SETUP_AP_SSID "Chronos-Setup"
 // WIFI_SETUP_AP_PASSWORD is in secrets.h.

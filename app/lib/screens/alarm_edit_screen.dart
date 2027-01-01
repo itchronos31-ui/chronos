@@ -22,7 +22,6 @@ class AlarmEditScreen extends StatefulWidget {
 }
 
 class _AlarmEditScreenState extends State<AlarmEditScreen> {
-  late bool _enabled;
   late TimeOfDay _time;
   late int _days;
   late int _duration;
@@ -36,12 +35,11 @@ class _AlarmEditScreenState extends State<AlarmEditScreen> {
   void initState() {
     super.initState();
     final a = widget.alarm ?? const Alarm();
-    _enabled = a.enabled;
     _time = TimeOfDay(hour: a.hour, minute: a.minute);
     _days = a.days;
     _duration = a.duration;
     _chime = a.chime;
-    _label = TextEditingController(text: a.label);
+    _label = TextEditingController(text: _isNew ? '' : a.label);
   }
 
   @override
@@ -57,20 +55,18 @@ class _AlarmEditScreenState extends State<AlarmEditScreen> {
 
   Future<void> _save() async {
     // Labels show on the LED panel: printable ASCII, upper case reads best.
-    final label = _label.text.trim().toUpperCase().replaceAll(
+    var label = _label.text.trim().toUpperCase().replaceAll(
       RegExp(r'[^\x20-\x7E]'),
       '',
     );
-    if (label.isEmpty) {
-      return showMessage(context, 'Enter a label', error: true);
-    }
-    if (_enabled && _days == 0) {
+    if (label.isEmpty) label = 'ALARM'; // the name is optional
+    if (_days == 0) {
       return showMessage(context, 'Pick at least one day', error: true);
     }
 
     final a = Alarm(
       id: widget.alarm?.id,
-      enabled: _enabled,
+      enabled: widget.alarm?.enabled ?? true, // switched in the list
       hour: _time.hour,
       minute: _time.minute,
       days: _days,
@@ -80,13 +76,22 @@ class _AlarmEditScreenState extends State<AlarmEditScreen> {
           ? label.substring(0, labelMaxLen)
           : label,
     );
+    // Saving a rejected alarm as it was would leave it rejected.
+    if (widget.alarm?.status == AlarmStatus.rejected &&
+        widget.alarm!.sameSchedule(a)) {
+      return showMessage(
+        context,
+        'This alarm was rejected. Change the time, days or name to send it again.',
+        error: true,
+      );
+    }
     final dup = findDuplicate(a, widget.existing);
     if (dup != null) {
       final shared = describeDays(dup.days & a.days);
       return showMessage(
         context,
-        'Duplicate schedule: "${dup.label}" already rings '
-        'at ${two(a.hour)}:${two(a.minute)} on $shared',
+        '"${dup.label}" is already set for '
+        '${formatTime(context, a.hour, a.minute)} on $shared',
         error: true,
       );
     }
@@ -115,7 +120,7 @@ class _AlarmEditScreenState extends State<AlarmEditScreen> {
     if (!await confirm(
       context,
       title: 'Delete alarm?',
-      message: '${two(a.hour)}:${two(a.minute)}  ${a.label}',
+      message: '${formatTime(context, a.hour, a.minute)}  ${a.label}',
     )) {
       return;
     }
@@ -146,73 +151,61 @@ class _AlarmEditScreenState extends State<AlarmEditScreen> {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          if (!_isNew) AlarmStatusLine(alarm: widget.alarm!),
-          if (!widget.canApprove)
-            Card(
-              margin: const EdgeInsets.only(top: 8, bottom: 8),
-              color: t.colorScheme.secondaryContainer,
-              child: Padding(
-                padding: const EdgeInsets.all(12),
-                child: Text(
-                  _isNew
-                      ? 'A superintendent must approve this alarm before the clock rings it.'
-                      : 'Changing the time, days, label, chime or ring length sends it back '
-                            'to a superintendent for approval; it won\'t ring until then. '
-                            'Switching it on or off keeps the approval.',
-                  style: TextStyle(color: t.colorScheme.onSecondaryContainer),
-                ),
-              ),
-            ),
-          Center(
+          if (!_isNew && widget.alarm!.status != AlarmStatus.approved) ...[
+            AlarmStatusLine(alarm: widget.alarm!),
+            const SizedBox(height: 12),
+          ],
+          Card(
+            margin: EdgeInsets.zero,
+            clipBehavior: Clip.antiAlias,
             child: InkWell(
               onTap: _pickTime,
-              borderRadius: BorderRadius.circular(12),
               child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 24,
-                  vertical: 8,
-                ),
-                child: Text(
-                  '${two(_time.hour)}:${two(_time.minute)}',
-                  style: t.textTheme.displayLarge?.copyWith(
-                    color: t.colorScheme.primary,
-                  ),
+                padding: const EdgeInsets.symmetric(vertical: 20),
+                child: Column(
+                  children: [
+                    FittedBox(
+                      child: Text(
+                        formatTime(context, _time.hour, _time.minute),
+                        style: t.textTheme.displayLarge?.copyWith(
+                          color: t.colorScheme.primary,
+                        ),
+                      ),
+                    ),
+                    Text(
+                      'Tap to change the time',
+                      style: TextStyle(color: t.colorScheme.onSurfaceVariant),
+                    ),
+                  ],
                 ),
               ),
             ),
           ),
-          Center(
-            child: TextButton.icon(
-              onPressed: _pickTime,
-              icon: const Icon(Icons.schedule),
-              label: const Text('Change time'),
+          const SizedBox(height: 24),
+          Text('Days', style: t.textTheme.titleMedium),
+          const SizedBox(height: 8),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 400),
+              child: Row(
+                children: [
+                  for (var i = 0; i < 7; i++)
+                    Expanded(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 2),
+                        child: _DayButton(
+                          day: dayShort[i],
+                          selected: _days & (1 << i) != 0,
+                          onTap: () => setState(() => _days ^= (1 << i)),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
             ),
           ),
-          const SizedBox(height: 8),
-          SwitchListTile(
-            title: const Text('Alarm on'),
-            subtitle: const Text(
-              'Turned-off alarms stay saved but don\'t ring',
-            ),
-            value: _enabled,
-            onChanged: (v) => setState(() => _enabled = v),
-          ),
-          const SizedBox(height: 20),
-          Text('Repeat on', style: t.textTheme.titleSmall),
-          const SizedBox(height: 8),
           Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            children: [
-              for (var i = 0; i < 7; i++)
-                FilterChip(
-                  label: Text(dayShort[i]),
-                  selected: _days & (1 << i) != 0,
-                  onSelected: (_) => setState(() => _days ^= (1 << i)),
-                ),
-            ],
-          ),
-          Row(
             children: [
               TextButton(
                 onPressed: () => setState(() => _days = daysWeekdays),
@@ -225,59 +218,72 @@ class _AlarmEditScreenState extends State<AlarmEditScreen> {
             ],
           ),
           const SizedBox(height: 12),
+          Text('Name', style: t.textTheme.titleMedium),
+          const SizedBox(height: 8),
           TextField(
             controller: _label,
             maxLength: labelMaxLen,
             textCapitalization: TextCapitalization.characters,
             decoration: const InputDecoration(
-              labelText: 'Label (shown on the clock)',
+              hintText: 'ALARM',
               border: OutlineInputBorder(),
+              counterText: '',
             ),
           ),
-          Wrap(
-            spacing: 6,
-            runSpacing: 4,
-            children: [
-              for (final p in labelPresets)
-                ActionChip(
-                  label: Text(p),
-                  onPressed: () => setState(() => _label.text = p),
-                ),
-            ],
-          ),
-          const SizedBox(height: 20),
-          DropdownButtonFormField<int>(
-            initialValue: _duration,
-            decoration: const InputDecoration(
-              labelText: 'Ring for',
-              border: OutlineInputBorder(),
+          const SizedBox(height: 8),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                for (final p in labelPresets)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 6),
+                    child: ActionChip(
+                      label: Text(p),
+                      onPressed: () => setState(() => _label.text = p),
+                    ),
+                  ),
+              ],
             ),
-            items: [
-              for (final d in durationOptions)
-                DropdownMenuItem(value: d, child: Text(durationLabel(d))),
-            ],
-            onChanged: (v) => setState(() => _duration = v ?? _duration),
           ),
           const SizedBox(height: 16),
-          DropdownButtonFormField<int>(
-            initialValue: _chime,
-            decoration: const InputDecoration(
-              labelText: 'Chime',
-              border: OutlineInputBorder(),
-            ),
-            items: [
-              for (var i = 0; i < chimeNames.length; i++)
-                DropdownMenuItem(value: i, child: Text(chimeNames[i])),
-            ],
-            onChanged: (v) => setState(() => _chime = v ?? _chime),
-          ),
-          const SizedBox(height: 28),
-          FilledButton.icon(
-            onPressed: _busy ? null : _save,
-            icon: const Icon(Icons.save),
-            label: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 12),
-              child: Text(_isNew ? 'Add alarm' : 'Save changes'),
+          Card(
+            margin: EdgeInsets.zero,
+            clipBehavior: Clip.antiAlias,
+            child: ExpansionTile(
+              shape: const Border(),
+              title: const Text('Sound'),
+              subtitle: Text(
+                '${chimeNames[_chime]}, ${durationLabel(_duration).toLowerCase()}',
+              ),
+              childrenPadding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+              children: [
+                DropdownButtonFormField<int>(
+                  initialValue: _chime,
+                  decoration: const InputDecoration(
+                    labelText: 'Chime',
+                    border: OutlineInputBorder(),
+                  ),
+                  items: [
+                    for (var i = 0; i < chimeNames.length; i++)
+                      DropdownMenuItem(value: i, child: Text(chimeNames[i])),
+                  ],
+                  onChanged: (v) => setState(() => _chime = v ?? _chime),
+                ),
+                const SizedBox(height: 16),
+                DropdownButtonFormField<int>(
+                  initialValue: _duration,
+                  decoration: const InputDecoration(
+                    labelText: 'Ring for',
+                    border: OutlineInputBorder(),
+                  ),
+                  items: [
+                    for (final d in durationOptions)
+                      DropdownMenuItem(value: d, child: Text(durationLabel(d))),
+                  ],
+                  onChanged: (v) => setState(() => _duration = v ?? _duration),
+                ),
+              ],
             ),
           ),
           if (!_isNew && widget.alarm!.updatedBy.isNotEmpty) ...[
@@ -289,6 +295,90 @@ class _AlarmEditScreenState extends State<AlarmEditScreen> {
             ),
           ],
         ],
+      ),
+      // Always in reach, whatever the phone's size (and above the keyboard).
+      bottomNavigationBar: Padding(
+        padding: EdgeInsets.only(
+          bottom: MediaQuery.viewInsetsOf(context).bottom,
+        ),
+        child: SafeArea(
+          minimum: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (!widget.canApprove)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Text(
+                    _isNew
+                        ? 'Rings once a superintendent approves it.'
+                        : 'Changes need a superintendent\'s approval again.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: t.colorScheme.onSurfaceVariant),
+                  ),
+                ),
+              FilledButton(
+                onPressed: _busy ? null : _save,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 14),
+                  child: Text(
+                    _busy ? 'Saving...' : 'Save',
+                    style: const TextStyle(fontSize: 16),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// A round on/off button for one weekday.
+class _DayButton extends StatelessWidget {
+  final String day;
+  final bool selected;
+  final VoidCallback onTap;
+  const _DayButton({
+    required this.day,
+    required this.selected,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: day,
+      excludeSemantics: true,
+      onTap: onTap,
+      child: Material(
+        color: selected ? cs.primary : cs.surface,
+        shape: CircleBorder(
+          side: BorderSide(color: selected ? cs.primary : cs.outline),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: AspectRatio(
+            aspectRatio: 1,
+            child: Center(
+              child: Text(
+                day,
+                textScaler: TextScaler.noScaling, // has to fit the circle
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: selected ? cs.onPrimary : cs.onSurface,
+                ),
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }

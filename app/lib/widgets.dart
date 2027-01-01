@@ -2,6 +2,10 @@ import 'package:flutter/material.dart';
 
 import 'repo.dart';
 
+/// A time the way the phone shows it (7:30 AM or 07:30).
+String formatTime(BuildContext context, int hour, int minute) =>
+    TimeOfDay(hour: hour, minute: minute).format(context);
+
 void showMessage(BuildContext context, String text, {bool error = false}) {
   final cs = Theme.of(context).colorScheme;
   ScaffoldMessenger.of(context)

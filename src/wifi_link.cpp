@@ -1,32 +1,14 @@
 #include "wifi_link.h"
+#include <ArduinoJson.h>
 #include <Preferences.h>
 
-static const IPAddress kSetupApIp(192, 168, 4, 1);
 // Retry the hotspot this often while disconnected (the driver's auto-reconnect sometimes
 // gives up after the hotspot was switched off and on again).
 static const unsigned long kRetryIntervalMs = 15000UL;
-
-static const char kPortalHead[] PROGMEM = R"HTML(<!DOCTYPE html><html><head>
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>Chronos Wi-Fi</title>
-<style>body{font-family:sans-serif;max-width:360px;margin:24px auto;padding:0 16px;color:#222}
-h1{font-size:22px}label{display:block;margin-top:14px;font-size:14px}
-input{width:100%;box-sizing:border-box;padding:10px;font-size:16px;margin-top:4px}
-button{margin-top:20px;width:100%;padding:12px;font-size:16px;background:#3949ab;color:#fff;
-border:0;border-radius:6px}.note{color:#666;font-size:13px}</style></head><body>
-<h1>Chronos Wi-Fi setup</h1>)HTML";
-
-static String htmlEscape(const String &in) {
-  String out;
-  for (size_t i = 0; i < in.length(); i++) {
-    char c = in[i];
-    if (c == '<') out += "&lt;";
-    else if (c == '>') out += "&gt;";
-    else if (c == '&') out += "&amp;";
-    else if (c == '"') out += "&quot;";
-    else out += c;
-  }
-  return out;
-}
+// How long a newly entered network gets to connect, and how long a setup network opened from
+// the app waits for a phone.
+static const unsigned long kJoinTimeoutSec = 20;
+static const unsigned long kRequestedSetupSec = 180;
 
 void WifiLink::begin() {
   Preferences prefs;
@@ -59,25 +41,36 @@ void WifiLink::begin() {
   WiFi.mode(WIFI_STA);
   WiFi.setHostname(WIFI_HOSTNAME);
   WiFi.setAutoReconnect(true);
+
+  wm_.setDebugOutput(false); // its debug log would print Wi-Fi passwords
+  wm_.setConfigPortalBlocking(false);
+  wm_.setSaveConnectTimeout(kJoinTimeoutSec);
+  wm_.setAPClientCheck(true); // no timeout while a phone is on the setup network
+  wm_.setTitle("Chronos");
+  std::vector<const char *> menu = {"wifi", "exit"};
+  wm_.setMenu(menu);
+  wm_.setWebServerCallback([this]() { addAppRoutes(); });
+  wm_.setPreSaveConfigCallback([this]() {
+    saveTried_ = true;
+    saveWorked_ = false;
+    lastTryFailed_ = false;
+  });
+  wm_.setSaveConfigCallback([this]() {
+    saveWorked_ = true;
+    storeJoinedNetwork();
+  });
+
+  joinSaved();
+  disconnectedSinceMs_ = millis();
+  Serial.printf("[WiFi] Joining \"%s\"...\n", ssid_);
+}
+
+void WifiLink::joinSaved() {
+  lastRetryMs_ = millis();
   WiFi.begin(ssid_, strlen(password_) ? password_ : nullptr);
   // Full TX power draws ~300 mA spikes; on the same 5 V rail as two HUB75 panels that sags
   // the 3.3 V supply and the radio stops working reliably.
   WiFi.setTxPower(WIFI_TX_POWER);
-  disconnectedSinceMs_ = millis();
-  lastRetryMs_ = millis();
-  Serial.printf("[WiFi] Joining \"%s\"...\n", ssid_);
-}
-
-bool WifiLink::saveCredentials(const char *ssid, const char *password) {
-  size_t sl = strlen(ssid), pl = strlen(password);
-  if (sl < 1 || sl > 32) return false;
-  if (pl != 0 && (pl < 8 || pl > 63)) return false; // WPA2 needs 8-63 chars; "" = open
-  Preferences prefs;
-  prefs.begin(NVS_NAMESPACE, false);
-  prefs.putString("wifissid", ssid);
-  prefs.putString("wifipass", password);
-  prefs.end();
-  return true;
 }
 
 void WifiLink::ssid(char *out, size_t outLen) const { strlcpy(out, ssid_, outLen); }
@@ -87,106 +80,135 @@ void WifiLink::ipString(char *out, size_t outLen) const {
   snprintf(out, outLen, "%u.%u.%u.%u", ip[0], ip[1], ip[2], ip[3]);
 }
 
-void WifiLink::startSetupAp() {
-  if (setupApActive_) return;
-  WiFi.mode(WIFI_AP_STA);
-  WiFi.softAP(WIFI_SETUP_AP_SSID, WIFI_SETUP_AP_PASSWORD);
-  delay(100); // the AP must be up before its IP is changed, or clients never get DHCP
-  WiFi.softAPConfig(kSetupApIp, kSetupApIp, IPAddress(255, 255, 255, 0));
-  setupApActive_ = true;
+// Extra pages on WiFiManager's web server, registered before its own (the first match wins).
+void WifiLink::addAppRoutes() {
+  // For the Android app: is this the clock, and did the last network it sent work?
+  wm_.server->on("/chronos/status", HTTP_GET, [this]() {
+    JsonDocument doc;
+    doc["clock"] = CHRONOS_DEVICE_ID;
+    doc["ssid"] = ssid_;
+    doc["connected"] = isConnected();
+    doc["failed"] = lastTryFailed_;
+    String out;
+    serializeJson(doc, out);
+    wm_.server->send(200, "application/json", out);
+  });
+  // Networks in range, strongest first (takes 2-3 s).
+  wm_.server->on("/chronos/networks", HTTP_GET, [this]() {
+    int n = WiFi.scanNetworks();
+    JsonDocument doc;
+    JsonArray list = doc["networks"].to<JsonArray>();
+    for (int i = 0; i < n && i < 25; i++) {
+      if (WiFi.SSID(i).isEmpty()) continue;
+      JsonObject o = list.add<JsonObject>();
+      o["ssid"] = WiFi.SSID(i);
+      o["rssi"] = WiFi.RSSI(i);
+      o["open"] = WiFi.encryptionType(i) == WIFI_AUTH_OPEN;
+    }
+    WiFi.scanDelete();
+    String out;
+    serializeJson(doc, out);
+    wm_.server->send(200, "application/json", out);
+  });
+  // WiFiManager can also flash firmware and erase settings from a browser; the clock is only
+  // flashed over USB, so those are refused.
+  auto refuse = [this]() { wm_.server->send(403, "text/plain", "Disabled"); };
+  wm_.server->on("/update", refuse);
+  wm_.server->on("/u", HTTP_POST, refuse, []() {});
+  wm_.server->on("/erase", refuse);
+}
 
-  if (!portalStarted_) {
-    portal_.on("/", HTTP_GET, [this]() { handlePortalPage(); });
-    portal_.on("/save", HTTP_POST, [this]() { handlePortalSave(); });
-    // Captive portal: any other URL (phone connectivity checks) lands on the form.
-    portal_.onNotFound([this]() {
-      portal_.sendHeader("Location", String("http://") + kSetupApIp.toString() + "/");
-      portal_.send(302, "text/plain", "");
-    });
-    portal_.begin();
-    portalStarted_ = true;
+void WifiLink::openSetup(bool onRequest) {
+  lastTryFailed_ = false;
+  openedOnRequest_ = onRequest;
+  wm_.setConfigPortalTimeout(onRequest ? kRequestedSetupSec : 0);
+  wm_.startConfigPortal(WIFI_SETUP_AP_SSID, WIFI_SETUP_AP_PASSWORD);
+  setupApActive_ = wm_.getConfigPortalActive();
+  WiFi.setTxPower(WIFI_TX_POWER);
+  lastRetryMs_ = millis();
+  if (setupApActive_) {
+    Serial.printf("[WiFi] Setup network \"%s\" open (%s)\n", WIFI_SETUP_AP_SSID,
+                  onRequest ? "asked for in the app" : "can't join the hotspot");
+  } else {
+    Serial.println("[WiFi] Setup network failed: is WIFI_SETUP_AP_PASSWORD 8-63 characters?");
   }
-  dns_.start(53, "*", kSetupApIp);
-  Serial.printf("[WiFi] Can't join \"%s\"; setup network \"%s\" open, page at http://%s\n",
-                ssid_, WIFI_SETUP_AP_SSID, kSetupApIp.toString().c_str());
 }
 
-void WifiLink::stopSetupAp() {
-  if (!setupApActive_) return;
-  dns_.stop();
-  WiFi.softAPdisconnect(true);
-  WiFi.mode(WIFI_STA);
-  setupApActive_ = false;
-  Serial.println("[WiFi] Setup network closed");
+// Called by WiFiManager once the clock has joined the network it was given.
+void WifiLink::storeJoinedNetwork() {
+  strlcpy(ssid_, WiFi.SSID().c_str(), sizeof(ssid_));
+  strlcpy(password_, WiFi.psk().c_str(), sizeof(password_));
+  Preferences prefs;
+  prefs.begin(NVS_NAMESPACE, false);
+  prefs.putString("wifissid", ssid_);
+  prefs.putString("wifipass", password_);
+  prefs.end();
+  Serial.printf("[WiFi] New network \"%s\" joined and saved\n", ssid_);
 }
 
-void WifiLink::handlePortalPage() {
-  String page = FPSTR(kPortalHead);
-  page += "<p class=note>The clock could not join <b>";
-  page += htmlEscape(ssid_);
-  page += "</b>. Enter the hotspot it should use (it needs internet access).</p>"
-          "<form method=post action=/save><label>Hotspot name (SSID)"
-          "<input name=ssid maxlength=32 required value=\"";
-  page += htmlEscape(ssid_);
-  page += "\"></label><label>Password<input name=pass type=password maxlength=63></label>"
-          "<p class=note>8-63 characters, or empty for an open network.</p>"
-          "<button>Save and restart</button></form></body></html>";
-  portal_.send(200, "text/html", page);
-}
-
-void WifiLink::handlePortalSave() {
-  String ssid = portal_.arg("ssid"), pass = portal_.arg("pass");
-  ssid.trim();
-  String page = FPSTR(kPortalHead);
-  if (!saveCredentials(ssid.c_str(), pass.c_str())) {
-    page += "<p>Name must be 1-32 characters and the password 8-63 (or empty).</p>"
-            "<p><a href=/>Back</a></p></body></html>";
-    portal_.send(400, "text/html", page);
-    return;
+void WifiLink::processSetup() {
+  wm_.process(); // also tries a submitted network, for up to kJoinTimeoutSec
+  if (saveTried_) {
+    saveTried_ = false;
+    if (!saveWorked_) {
+      lastTryFailed_ = true;
+      // Stop trying it, so the setup network stays steady for another attempt. The saved
+      // network is retried once the phone leaves.
+      WiFi.setAutoReconnect(false);
+      WiFi.disconnect(false, false);
+      pausedForSetup_ = true;
+      Serial.println("[WiFi] Couldn't join the new network; keeping the saved one");
+    }
   }
-  page += "<p>Saved. The clock is restarting and will join <b>";
-  page += htmlEscape(ssid);
-  page += "</b>.</p></body></html>";
-  portal_.send(200, "text/html", page);
-  Serial.printf("[WiFi] New hotspot \"%s\" saved from setup page\n", ssid.c_str());
-  rebootAtMs_ = millis() + 1500; // let the reply go out first
+  setupApActive_ = wm_.getConfigPortalActive();
+  if (!setupApActive_) {
+    openedOnRequest_ = false;
+    pausedForSetup_ = false;
+    WiFi.setAutoReconnect(true);
+    WiFi.setTxPower(WIFI_TX_POWER);
+    disconnectedSinceMs_ = millis();
+    Serial.println("[WiFi] Setup network closed");
+  }
 }
 
 void WifiLink::loop() {
+  if (setupApActive_) processSetup();
+
   bool connected = isConnected();
   unsigned long now = millis();
-
   if (!connected && wasConnected_) disconnectedSinceMs_ = now;
   wasConnected_ = connected;
 
-  if (connected) {
-    // Close the setup network once the hotspot works, unless someone is still on it.
-    if (setupApActive_ && WiFi.softAPgetStationNum() == 0) stopSetupAp();
-  } else {
-    if (!setupApActive_ && now - disconnectedSinceMs_ >= WIFI_CONNECT_TIMEOUT_MS) startSetupAp();
-    // While a phone is on the setup network, stop trying the hotspot: each attempt scans
-    // channels, which moves the setup network too and drops the phone's connection.
-    bool phoneOnSetup = setupApActive_ && WiFi.softAPgetStationNum() > 0;
-    if (phoneOnSetup != pausedForSetup_) {
-      pausedForSetup_ = phoneOnSetup;
-      WiFi.setAutoReconnect(!phoneOnSetup);
-      if (phoneOnSetup) WiFi.disconnect(false, false);
-      lastRetryMs_ = now;
-    }
-    if (!phoneOnSetup && now - lastRetryMs_ >= kRetryIntervalMs) {
-      lastRetryMs_ = now;
-      WiFi.disconnect(false, false);
-      WiFi.begin(ssid_, strlen(password_) ? password_ : nullptr);
-    }
+  if (setupRequested_) {
+    setupRequested_ = false;
+    if (!setupApActive_) openSetup(true);
+    return;
   }
 
-  if (setupApActive_) {
-    dns_.processNextRequest();
-    portal_.handleClient();
+  bool phoneOnSetup = setupApActive_ && WiFi.softAPgetStationNum() > 0;
+  if (connected) {
+    // The hotspot is back: close a setup network that opened by itself, unless it's in use.
+    if (setupApActive_ && !openedOnRequest_ && !phoneOnSetup) {
+      wm_.stopConfigPortal();
+      processSetup(); // notices it closed
+    }
+    return;
   }
-  if (rebootAtMs_ && (long)(millis() - rebootAtMs_) >= 0) {
-    Serial.println("[WiFi] Restarting to apply new Wi-Fi settings");
-    delay(100);
-    ESP.restart();
+
+  if (!setupApActive_ && now - disconnectedSinceMs_ >= WIFI_CONNECT_TIMEOUT_MS) {
+    openSetup(false);
+    return;
+  }
+  // While a phone is on the setup network, stop trying the hotspot: each attempt scans
+  // channels, which moves the setup network too and drops the phone's connection.
+  if (phoneOnSetup != pausedForSetup_) {
+    pausedForSetup_ = phoneOnSetup;
+    WiFi.setAutoReconnect(!phoneOnSetup);
+    if (phoneOnSetup) WiFi.disconnect(false, false);
+    lastRetryMs_ = now;
+  }
+  if (!phoneOnSetup && now - lastRetryMs_ >= kRetryIntervalMs) {
+    WiFi.disconnect(false, false);
+    joinSaved();
   }
 }

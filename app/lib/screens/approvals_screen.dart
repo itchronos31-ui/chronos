@@ -30,7 +30,7 @@ class _ApprovalsScreenState extends State<ApprovalsScreen> {
       context,
       () => Repo.reviewAlarm(a, approve: approve, note: note),
       success: approve
-          ? 'Approved: ${a.label} will ring at ${two(a.hour)}:${two(a.minute)}'
+          ? 'Approved: ${a.label} will ring at ${formatTime(context, a.hour, a.minute)}'
           : 'Rejected: ${a.label}',
     );
     if (mounted) setState(() => _busy.remove(a.id));
@@ -142,7 +142,7 @@ class _ApprovalCard extends StatelessWidget {
               textBaseline: TextBaseline.alphabetic,
               children: [
                 Text(
-                  '${two(a.hour)}:${two(a.minute)}',
+                  formatTime(context, a.hour, a.minute),
                   style: t.textTheme.headlineSmall,
                 ),
                 const SizedBox(width: 12),

@@ -342,6 +342,8 @@ bool CloudSync::syncOnce() {
     JsonObjectConst args = c["a"].as<JsonObjectConst>();
     if (strcmp(cmd, "beep") == 0) {
       buzzers_->requestTestBeep();
+    } else if (strcmp(cmd, "wifisetup") == 0) {
+      network_->requestSetup();
     } else if (strcmp(cmd, "settime") == 0 && time_->isRtcPresent()) {
       int y = args["y"] | 0, mo = args["mo"] | 0, d = args["d"] | 0;
       int h = args["h"] | -1, mi = args["mi"] | -1, s = args["s"] | 0;

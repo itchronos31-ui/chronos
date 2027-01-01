@@ -154,19 +154,25 @@ class Repo {
   }
 
   // ---- Lab name (shown on the clock) ----
-  static Future<String> labName() async {
-    if (isDemo) return _demo!.labName();
+  static final currentLabName = ValueNotifier<String>('COMLAB 1');
+
+  static Future<void> loadLabName() async {
+    if (isDemo) {
+      currentLabName.value = await _demo!.labName();
+      return;
+    }
     final row = await _db
         .from('device_settings')
         .select('lab_name')
         .eq('id', 1)
         .single();
-    return row['lab_name'] as String;
+    currentLabName.value = row['lab_name'] as String;
   }
 
-  static Future<void> renameLab(String name) => isDemo
-      ? _demo!.updateDeviceSettings({'lab_name': name})
-      : _db.from('device_settings').update({'lab_name': name}).eq('id', 1);
+  static Future<void> renameLab(String name) async {
+    await updateDeviceSettings({'lab_name': name});
+    currentLabName.value = name;
+  }
 
   // ---- Alarms ----
   static Stream<List<Alarm>> alarmsStream() => isDemo
@@ -330,6 +336,14 @@ class Repo {
   static Future<void> updateDeviceSettings(Map<String, dynamic> patch) => isDemo
       ? _demo!.updateDeviceSettings(patch)
       : _db.from('device_settings').update(patch).eq('id', 1);
+
+  /// Asks an online clock to open its Wi-Fi setup network (see clock_wifi.dart).
+  static Future<void> openClockSetup() => isDemo
+      ? _demo!.openClockSetup()
+      : _db.from('device_commands').insert({
+          'command': 'wifisetup',
+          'args': <String, dynamic>{},
+        });
 
   static Future<void> testSpeaker() => isDemo
       ? _demo!.testSpeaker()
