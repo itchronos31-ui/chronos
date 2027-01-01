@@ -106,6 +106,7 @@ The app works over any internet connection: it talks to Supabase, not to the clo
 | Tab | Who | What |
 | :--- | :--- | :--- |
 | Alarms | everyone | The schedule (live). Add, edit, delete (⋮ menu or swipe), switch on/off. Shows who last edited each alarm and whether it's approved, waiting or rejected. |
+| Holidays (calendar button on Alarms) | everyone; admins and superintendents can change it | Days without bells, and a switch that pauses all bells. |
 | Approvals | superintendent | Alarms waiting for approval, with a count badge. Approve, or reject with a reason. |
 | Users | admin | Create users with a free-text role (Faculty, Staff...), full name, admin and superintendent flags; reset passwords, deactivate, delete. |
 | History | admin | Live log of every action, filterable by user and searchable. |
@@ -117,17 +118,24 @@ The app works over any internet connection: it talks to Supabase, not to the clo
 A **superintendent** (any user with *Superintendent (approves alarms)* turned on) approves the
 schedule:
 
-- An alarm **added or changed** by anyone else (faculty, staff, admins without the flag, or the
-  clock's buttons) is **waiting for approval** and **does not ring** until a superintendent
-  approves it. The app shows "Waiting for approval - won't ring yet"; the panel shows `(wait)`.
-- Changing the time, days, label, chime or ring length of an approved alarm sends it back for
-  approval, and it stays silent until it's approved again. **Switching an alarm on or off keeps its approval.**
-- **Rejected** alarms stay in the list with the reason, never ring, and don't block their
+- An alarm **added** by anyone else (faculty, staff, admins without the flag, or the clock's
+  buttons) is **waiting for approval** and **does not ring** until a superintendent approves it. The app shows "Waiting for approval - won't ring yet"; the panel shows `(wait)`.
+- Changing the time, days, label, chime or ring length of an approved alarm sends the change for
+  approval. **The approved version keeps ringing** until the change is approved, also if it's
+  rejected. *Drop the change and keep the current bell* in the editor cancels it. The panel shows
+  the approved version, marked `(chg)`. **Switching an alarm on or off keeps its approval.**
+- **Rejected** new alarms stay in the list with the reason, never ring, and don't block their
   time for other alarms. Editing one resubmits it.
 - Alarms a superintendent adds or edits are approved straight away.
 - Deleting an alarm needs no approval (it's recorded in History).
 - Approvals and rejections are recorded in History, e.g.
   `Rejected alarm 10:00 Fri "ASSEMBLY": No assembly this semester`.
+
+### Holidays and pause
+
+On a holiday, or while the bells are paused, nothing rings: the clock shows `NO BELLS` in turn
+with the lab name, and History records `Not rung (holiday or paused)` for each skipped alarm. The
+clock stores up to 40 upcoming holidays and the pause switch, so both work offline once received.
 
 ### Permissions and history
 
@@ -265,12 +273,17 @@ on a 128px-wide panel; the full precision is still tracked internally and availa
 
 ### Time Sync Priority
 
+**Nothing rings until the clock knows the real time.** Until then it shows `--:--`.
+
 1. **GPS lock** (3+ satellites, valid date/time/HDOP) is authoritative whenever available,
    and periodically re-syncs the DS3231 RTC (every 5 minutes while locked).
-2. **DS3231 RTC** is used whenever GPS has no fix (e.g. indoors) — accurate to a few seconds
-   per month.
-3. **Manual entry** via the button menu is the last resort if both GPS and the RTC battery
-   are unavailable.
+2. **Internet:** every check-in with Supabase (15 s) brings the server time. It corrects the clock
+   when it's 2 seconds or more off, and keeps the RTC right.
+3. **DS3231 RTC** is used without GPS and internet — accurate to a few seconds per month. It's
+   ignored after losing power, and after updating from firmware before 2.1, until GPS, the
+   internet or a manual entry has set it.
+4. **Manual entry** via the button menu is for a clock with none of these. GPS or the internet
+   overrides it.
 
 ### Alarms
 
@@ -286,7 +299,7 @@ on a 128px-wide panel; the full precision is still tracked internally and availa
   quick-cycle Weekdays/Daily presets), ring duration (5/10/15/30s or "until dismissed"),
   chime style, and a label chosen from class-period presets.
 - Only **approved** alarms ring (see *Alarm approval*). Alarms edited on the button panel show
-  `(wait)` until a superintendent approves them in the app.
+  `(wait)` (the version approved before keeps ringing) until a superintendent approves them in the app.
 - Pressing **BACK/STOP** while an alarm is ringing silences it immediately.
 
 ### Buttons
@@ -357,6 +370,11 @@ tap RESET, release BOOT, then retry.
 - [ ] A Faculty user can manage alarms but has no Users/History/Device tabs.
 - [ ] A Faculty user's new alarm shows "waiting" in the app and `(wait)` on the panel, and
       doesn't ring until a superintendent approves it in the Approvals tab.
+- [ ] With no RTC battery, GPS or Wi-Fi the clock shows `--:--` and doesn't ring; once Wi-Fi
+      connects, the right time appears within ~15 s.
+- [ ] A Faculty user's change to an approved alarm leaves the old time ringing until approved.
+- [ ] With today added as a holiday (or the bells paused), the panel shows `NO BELLS` and
+      nothing rings, also after a restart without Wi-Fi.
 - [ ] With the hotspot off, `Chronos-Setup` appears after 30 s.
 - [ ] Device → Change clock Wi-Fi in the app moves the clock to another network, both while it's
       online and offline; a wrong password is reported and the old network still works.

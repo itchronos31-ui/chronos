@@ -59,4 +59,34 @@ void main() {
       isNull,
     );
   });
+
+  test('Holiday covers both ends and writes plain dates', () {
+    final h = Holiday(
+      name: 'Break',
+      start: DateTime(2026, 12, 20),
+      end: DateTime(2027, 1, 3),
+    );
+    expect(h.covers(DateTime(2026, 12, 20, 7)), isTrue);
+    expect(h.covers(DateTime(2027, 1, 3, 23, 59)), isTrue);
+    expect(h.covers(DateTime(2027, 1, 4)), isFalse);
+    expect(h.isOver(DateTime(2027, 1, 3, 12)), isFalse);
+    expect(h.isOver(DateTime(2027, 1, 4)), isTrue);
+    expect(h.toWrite()['end_date'], '2027-01-03');
+  });
+
+  test('Alarm.fromMap reads the version that is still ringing', () {
+    final a = Alarm.fromMap({
+      'id': 'x', 'slot': 1, 'enabled': true, 'hour': 8, 'minute': 5, //
+      'days': 62, 'duration': 10, 'chime': 2, 'label': 'B', 'status': 'pending',
+      'live': {
+        'h': 8, 'm': 0, 'd': 62, 'dur': 10, 'c': 2, 'lb': 'A', //
+        'by': 'sup', 'at': null,
+      },
+    });
+    expect((a.live!.minute, a.live!.label), (0, 'A'));
+    expect(
+      findDuplicate(const Alarm(hour: 8, minute: 0, days: 2), [a])?.label,
+      'A',
+    );
+  });
 }

@@ -102,4 +102,69 @@ void main() {
       expect(r.reviewNote, 'Not this term');
     },
   );
+
+  test('an approved bell keeps ringing while a change waits', () async {
+    final d = DemoBackend()..signIn('jdoe');
+    Future<Alarm> lunch() async =>
+        (await d.alarmsStream().first).firstWhere((x) => x.label == 'LUNCH');
+    Alarm at(Alarm a, int minute) => Alarm(
+      id: a.id,
+      hour: 12,
+      minute: minute,
+      days: a.days,
+      duration: a.duration,
+      chime: a.chime,
+      label: a.label,
+    );
+    var a = await lunch();
+    await d.updateAlarm(at(a, 15));
+    a = await lunch();
+    expect(a.status, AlarmStatus.pending);
+    expect(a.live?.minute, 0);
+
+    await d.updateAlarm(at(a, 20)); // a second change keeps the approved one
+    a = await lunch();
+    expect(a.live?.minute, 0);
+    await expectLater(
+      () => d.addAlarm(
+        const Alarm(hour: 12, minute: 0, days: daysWeekdays, label: 'X'),
+      ),
+      throwsA(isA<DemoError>()),
+      reason: 'the time still in use is taken',
+    );
+
+    await d.updateAlarm(a.withScheduleOf(a.live!)); // drop the change
+    a = await lunch();
+    expect(a.status, AlarmStatus.approved);
+    expect(a.live, isNull);
+    expect(a.reviewedBy, 'rreyes');
+
+    await d.updateAlarm(at(a, 15));
+    d.signOut();
+    d.signIn('rreyes');
+    await d.reviewAlarm(await lunch(), approve: false, note: 'no');
+    a = await lunch();
+    expect(a.status, AlarmStatus.rejected);
+    expect(a.live?.minute, 0, reason: 'a rejected change leaves the old bell');
+    await d.reviewAlarm(a, approve: true);
+    a = await lunch();
+    expect((a.minute, a.live), (15, null));
+  });
+
+  test('holidays and pause: managers only', () async {
+    final day = DateTime(2030, 1, 1);
+    final h = Holiday(name: 'New Year', start: day, end: day);
+    final d = DemoBackend()..signIn('jdoe');
+    await expectLater(() => d.addHoliday(h), throwsA(isA<DemoError>()));
+    await expectLater(() => d.setPaused(true), throwsA(isA<DemoError>()));
+    for (final u in ['rreyes', 'admin']) {
+      d.signOut();
+      d.signIn(u);
+      await d.addHoliday(h);
+      await d.setPaused(true);
+      expect(await d.pausedStream().first, isTrue);
+      await d.deleteHoliday((await d.holidaysStream().first).single);
+      await d.setPaused(false);
+    }
+  });
 }

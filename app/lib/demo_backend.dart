@@ -201,6 +201,61 @@ class DemoBackend {
     current = null;
   }
 
+  // ---- Holidays and pause ----
+  final List<Holiday> _holidays = [];
+  bool _paused = false;
+  final _holidaysCtl = StreamController<List<Holiday>>.broadcast();
+  final _pausedCtl = StreamController<bool>.broadcast();
+
+  void _requireManager() {
+    if (current?.canManageBells != true) {
+      throw const DemoError('You are not allowed to do that');
+    }
+  }
+
+  Stream<List<Holiday>> holidaysStream() async* {
+    yield List.unmodifiable(_holidays);
+    yield* _holidaysCtl.stream;
+  }
+
+  Stream<bool> pausedStream() async* {
+    yield _paused;
+    yield* _pausedCtl.stream;
+  }
+
+  Future<void> addHoliday(Holiday h) async {
+    await _latency();
+    _requireManager();
+    _holidays
+      ..add(
+        Holiday(
+          id: 'h${DateTime.now().microsecondsSinceEpoch}',
+          name: h.name,
+          start: h.start,
+          end: h.end,
+        ),
+      )
+      ..sort((a, b) => a.start.compareTo(b.start));
+    _holidaysCtl.add(List.unmodifiable(_holidays));
+    _log('Added holiday "${h.name}"');
+  }
+
+  Future<void> deleteHoliday(Holiday h) async {
+    await _latency();
+    _requireManager();
+    _holidays.removeWhere((x) => x.id == h.id);
+    _holidaysCtl.add(List.unmodifiable(_holidays));
+    _log('Removed holiday "${h.name}"');
+  }
+
+  Future<void> setPaused(bool paused) async {
+    await _latency();
+    _requireManager();
+    _paused = paused;
+    _pausedCtl.add(paused);
+    _log(paused ? 'Paused all bells' : 'Resumed the bells');
+  }
+
   // ---- Alarms ----
   List<Alarm> _sorted() => List.unmodifiable(
     [..._alarms]..sort((a, b) => a.minuteOfDay.compareTo(b.minuteOfDay)),
@@ -280,11 +335,14 @@ class DemoBackend {
     final i = _alarms.indexWhere((x) => x.id == a.id);
     if (i < 0) throw const DemoError('Alarm not found');
     final old = _alarms[i];
-    // Same as the database: only switching on/off keeps the approval.
+    // Same as the database: switching on/off keeps the approval, and the approved version
+    // keeps ringing (live) until a change is approved. Changing back to it needs no approval.
     final keep = old.sameSchedule(a);
+    final base = old.status == AlarmStatus.approved ? old : old.live;
+    final back = !keep && !_approver && base != null && base.sameSchedule(a);
     final status = keep
         ? old.status
-        : (_approver ? AlarmStatus.approved : AlarmStatus.pending);
+        : (_approver || back ? AlarmStatus.approved : AlarmStatus.pending);
     if (status != AlarmStatus.rejected) _checkRules(a);
     _alarms[i] = Alarm(
       id: old.id,
@@ -299,8 +357,19 @@ class DemoBackend {
       updatedBy: current!.username,
       updatedAt: DateTime.now(),
       status: status,
-      reviewedBy: keep ? old.reviewedBy : (_approver ? current!.username : ''),
+      reviewedBy: keep
+          ? old.reviewedBy
+          : _approver
+          ? current!.username
+          : back
+          ? base.reviewedBy
+          : '',
       reviewNote: keep ? old.reviewNote : '',
+      live: keep
+          ? old.live
+          : status == AlarmStatus.approved
+          ? null
+          : base?.copyWith(clearLive: true),
     );
     _alarmsCtl.add(_sorted());
     final onlyToggle =
@@ -344,6 +413,7 @@ class DemoBackend {
       status: approve ? AlarmStatus.approved : AlarmStatus.rejected,
       reviewedBy: current!.username,
       reviewNote: n,
+      clearLive: approve || cur.status == AlarmStatus.approved,
     );
     _alarmsCtl.add(_sorted());
     _log(

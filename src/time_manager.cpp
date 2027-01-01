@@ -7,21 +7,81 @@ bool TimeManager::begin() {
   prefs_.begin(NVS_NAMESPACE, false);
   tzOffsetMinutes_ = prefs_.getShort("tz", DEFAULT_UTC_OFFSET_MINUTES);
   use12h_ = prefs_.getBool("fmt12h", DEFAULT_USE_12H_FORMAT);
+  rtcTrusted_ = prefs_.getBool("rtcok", false);
   prefs_.end();
 
   Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL);
   rtcPresent_ = rtc_.begin();
-  if (rtcPresent_ && rtc_.lostPower()) {
-    // No battery / first boot: seed with compile time until GPS or manual sync arrives.
-    // __DATE__/__TIME__ are the build machine's local time but the RTC holds UTC, so
-    // shift by the configured offset (assumes the build machine is in the same zone).
-    DateTime built(F(__DATE__), F(__TIME__));
-    rtc_.adjust(DateTime(built.unixtime() - (int32_t)tzOffsetMinutes_ * 60));
-  }
+  // An RTC that lost power has no idea of the time, so it's ignored until something sets it.
+  uint32_t utc;
+  if (rtcPresent_ && rtcTrusted_ && !rtc_.lostPower() && readRtc(utc)) setAnchor(utc, millis());
 
   applyGpsProbe(0);
 
   return rtcPresent_;
+}
+
+// Re-read the RTC this often while it's the best source (it drifts less than the ESP32).
+static const unsigned long kRtcReadIntervalMs = 3600000UL;
+// Without a check-in for this long, the server time no longer counts as the current source.
+static const unsigned long kNetworkRecentMs = 600000UL;
+
+// The helpers below assume mutex_ is held (or begin(), before the tasks start).
+void TimeManager::setAnchor(uint32_t utc, unsigned long atMs) {
+  anchorUnix_ = utc;
+  anchorMs_ = atMs;
+  timeValid_ = true;
+}
+
+uint32_t TimeManager::utcNow() const { return anchorUnix_ + (uint32_t)((millis() - anchorMs_) / 1000); }
+
+bool TimeManager::networkRecent() const {
+  return networkSeen_ && millis() - lastNetworkMs_ < kNetworkRecentMs;
+}
+
+// False if the RTC answers nonsense (loose wire, never set).
+bool TimeManager::readRtc(uint32_t &utc) const {
+  DateTime t = rtc_.now();
+  if (!t.isValid() || t.year() < GPS_MIN_VALID_YEAR || t.year() > 2098) return false;
+  utc = t.unixtime();
+  return true;
+}
+
+// Firmware before 2.1 set an RTC that had lost power to the build time, which looks like a
+// real time afterwards. So the RTC only counts once this firmware has set it from a real source.
+void TimeManager::writeRtc(uint32_t utc) {
+  if (!rtcPresent_) return;
+  rtc_.adjust(DateTime(utc));
+  if (rtcTrusted_) return;
+  rtcTrusted_ = true;
+  Preferences prefs; // once per clock, so the short flash write here is harmless
+  prefs.begin(NVS_NAMESPACE, false);
+  prefs.putBool("rtcok", true);
+  prefs.end();
+}
+
+// Writes a better source's time to the RTC: right away the first time, then periodically.
+void TimeManager::correctRtc(uint32_t utc) {
+  if (!rtcPresent_) return;
+  if (rtcSynced_ && millis() - lastRtcSyncMs_ < RTC_RESYNC_FROM_GPS_INTERVAL_MS) return;
+  writeRtc(utc);
+  rtcSynced_ = true;
+  lastRtcSyncMs_ = millis();
+}
+
+// Hourly: moves the anchor forward (millis() wraps after 49 days) and, when neither GPS nor
+// the server is available, follows the RTC. A reading far off is a faulty RTC, not drift.
+void TimeManager::maintainAnchor() {
+  if (!timeValid_ || millis() - lastRtcReadMs_ < kRtcReadIntervalMs) return;
+  lastRtcReadMs_ = millis();
+  uint32_t secs = (millis() - anchorMs_) / 1000;
+  anchorUnix_ += secs;
+  anchorMs_ += secs * 1000UL;
+  uint32_t utc;
+  if (rtcPresent_ && !gpsLocked_ && !networkRecent() && rtcTrusted_ && !rtc_.lostPower() && readRtc(utc) &&
+      abs((int32_t)(utc - utcNow())) < 300) {
+    setAnchor(utc, millis());
+  }
 }
 
 static const uint32_t kGpsProbeBauds[] = GPS_PROBE_BAUDS;
@@ -114,6 +174,7 @@ void TimeManager::update() {
   // RMC anchored the clock — otherwise a lost signal would freeze the time at the last fix.
   gpsLocked_ = gpsAnchorValid_ && (millis() - gpsAnchorMs_ < GPS_LOCK_TIMEOUT_MS);
   serviceGpsLink();
+  maintainAnchor();
   xSemaphoreGiveRecursive(mutex_);
 }
 
@@ -127,24 +188,52 @@ void TimeManager::onGpsSentence() {
   bool hasFix = gps_.location.isUpdated();
 
   if (isRmc && hasFix && gps_.date.year() >= GPS_MIN_VALID_YEAR) {
-    DateTime utc = utcFromGps();
-    gpsAnchorUnix_ = utc.unixtime();
+    uint32_t utc = utcFromGps().unixtime();
     gpsAnchorMs_ = millis();
     gpsAnchorValid_ = true;
-
-    // Sync immediately on first lock (the RTC may hold a compile-time seed), then periodically.
-    if (rtcPresent_ && (!rtcSyncedFromGps_ ||
-                        millis() - lastRtcSyncFromGpsMs_ >= RTC_RESYNC_FROM_GPS_INTERVAL_MS)) {
-      rtc_.adjust(utc);
-      rtcSyncedFromGps_ = true;
-      lastRtcSyncFromGpsMs_ = millis();
-    }
+    setAnchor(utc, gpsAnchorMs_);
+    correctRtc(utc);
   }
 
   // Reading clears the updated flags so the next sentence is judged on its own content.
   (void)gps_.date.value();
   (void)gps_.time.value();
   (void)gps_.location.rawLat();
+}
+
+void TimeManager::setFromNetwork(int64_t utcMs, unsigned long atMs) {
+  uint32_t utc = (uint32_t)(utcMs / 1000);
+  if (DateTime(utc).year() < GPS_MIN_VALID_YEAR) return;
+  xSemaphoreTakeRecursive(mutex_, portMAX_DELAY);
+  networkSeen_ = true;
+  lastNetworkMs_ = millis();
+  if (!gpsLocked_) {
+    uint32_t at = utc + (uint32_t)((millis() - atMs) / 1000);
+    int32_t off = (int32_t)(at - utcNow());
+    // A check-in is only accurate to about a second, so small differences are left alone.
+    if (!timeValid_ || abs(off) >= 2) {
+      if (timeValid_) Serial.printf("[Time] Corrected by %ld s from the server\n", (long)off);
+      else Serial.println("[Time] Set from the server");
+      setAnchor(utc, atMs - (unsigned long)(utcMs % 1000));
+      rtcSynced_ = false; // the RTC was off too
+    }
+    correctRtc(utcNow());
+  }
+  xSemaphoreGiveRecursive(mutex_);
+}
+
+bool TimeManager::isTimeValid() const {
+  xSemaphoreTakeRecursive(mutex_, portMAX_DELAY);
+  bool v = timeValid_;
+  xSemaphoreGiveRecursive(mutex_);
+  return v;
+}
+
+const char *TimeManager::sourceName() const {
+  xSemaphoreTakeRecursive(mutex_, portMAX_DELAY);
+  const char *s = !timeValid_ ? "none" : gpsLocked_ ? "GPS" : networkRecent() ? "Internet" : "RTC";
+  xSemaphoreGiveRecursive(mutex_);
+  return s;
 }
 
 bool TimeManager::isGpsLocked() const {
@@ -196,15 +285,10 @@ DateTime TimeManager::utcFromGps() const {
 
 DateTime TimeManager::now() const {
   xSemaphoreTakeRecursive(mutex_, portMAX_DELAY);
-  DateTime utc;
-  if (gpsLocked_) {
-    utc = DateTime(gpsAnchorUnix_ + (uint32_t)((millis() - gpsAnchorMs_) / 1000));
-  } else if (rtcPresent_) {
-    utc = rtc_.now();
-  } else {
-    utc = DateTime((uint32_t)(millis() / 1000)); // degraded fallback, no real reference
-  }
-  DateTime local(utc.unixtime() + (int32_t)tzOffsetMinutes_ * 60);
+  // Without a real time, show the build date: a starting point for setting it by hand. Callers
+  // that act on the time check isTimeValid().
+  DateTime local = timeValid_ ? DateTime(utcNow() + (int32_t)tzOffsetMinutes_ * 60)
+                              : DateTime(F(__DATE__), F(__TIME__));
   xSemaphoreGiveRecursive(mutex_);
   return local;
 }
@@ -213,9 +297,8 @@ void TimeManager::setManualDateTime(const DateTime &localDt) {
   xSemaphoreTakeRecursive(mutex_, portMAX_DELAY);
   // Convert local -> UTC and store to RTC; GPS (if later locked) remains authoritative.
   DateTime utc(localDt.unixtime() - (int32_t)tzOffsetMinutes_ * 60);
-  if (rtcPresent_) {
-    rtc_.adjust(utc);
-  }
+  setAnchor(utc.unixtime(), millis());
+  writeRtc(utc.unixtime());
   xSemaphoreGiveRecursive(mutex_);
 }
 

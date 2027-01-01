@@ -161,7 +161,8 @@ void UiMenu::renderAlarmSlot() {
       snprintf(lines[i], sizeof(lines[i]), "%2d --:-- (free)", i + 1);
     } else {
       snprintf(lines[i], sizeof(lines[i]), "%2d %02d:%02d %s%s", i + 1, a.hour, a.minute,
-               a.pending ? "(wait) " : (a.enabled ? "" : "(off) "), a.label);
+               a.pending == ALARM_WAITING ? "(wait) "
+               : !a.enabled ? "(off) " : a.pending == ALARM_CHANGE_WAITING ? "(chg) " : "", a.label);
     }
     ptrs[i] = lines[i];
   }
@@ -309,9 +310,9 @@ bool UiMenu::savePanelAlarm() {
                             before.durationSec == editBuffer_.durationSec &&
                             before.chime == editBuffer_.chime &&
                             strncmp(before.label, editBuffer_.label, ALARM_LABEL_MAX_LEN) == 0;
-  editBuffer_.pending = sameSchedule ? before.pending : 1;
+  editBuffer_.pending = sameSchedule ? before.pending : ALARM_WAITING;
   strlcpy(editBuffer_.editedBy, "panel", sizeof(editBuffer_.editedBy));
-  alarms_->saveAlarm(idx, editBuffer_);
+  alarms_->savePanelAlarm(idx, editBuffer_);
   if (cloud_) cloud_->notePanelAlarmEdit(idx); // the cloud records it in the history
   return true;
 }

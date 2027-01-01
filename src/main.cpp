@@ -48,7 +48,7 @@ static void logAlarmRang(const Alarm &a, const DateTime &now) {
 // Core 0: Time engine + alarm scheduler + buzzers
 // -----------------------------------------------------------------------------------------
 void timeAlarmTask(void *pvParameters) {
-  int8_t lastCheckedMinute = -1;
+  uint32_t lastCheckedMinute = 0;
 
   for (;;) {
     timeManager.update();
@@ -60,14 +60,19 @@ void timeAlarmTask(void *pvParameters) {
     buzzerManager.serviceRequests();
 
     DateTime nowLocal = timeManager.now();
+    const uint32_t minuteToken = nowLocal.unixtime() / 60;
 
-    if (nowLocal.minute() != lastCheckedMinute) {
-      lastCheckedMinute = nowLocal.minute();
+    // Without a real time nothing may ring: a made-up time would set off the wrong alarms.
+    if (timeManager.isTimeValid() && minuteToken != lastCheckedMinute) {
+      lastCheckedMinute = minuteToken;
 
-      uint8_t dayBit = 1 << nowLocal.dayOfTheWeek();
-      uint32_t nowMinuteToken = (uint32_t)(nowLocal.unixtime() / 60);
       Alarm due;
-      if (alarmManager.checkDue(nowLocal.hour(), nowLocal.minute(), dayBit, nowMinuteToken, due)) {
+      DueResult result = alarmManager.checkDue(nowLocal, due);
+      if (result == DUE_QUIET_DAY) {
+        Serial.printf("[Alarm] Not rung (holiday or paused): %s\n", due.label);
+        cloudSync.addEvent("system", "Not rung (holiday or paused) %02u:%02u \"%s\"",
+                           nowLocal.hour(), nowLocal.minute(), due.label);
+      } else if (result == DUE_RING) {
         buzzerManager.start(due.chime, due.durationSec);
         xSemaphoreTake(stateMutex, portMAX_DELAY);
         shared.alarmActive = true;
@@ -94,7 +99,7 @@ void timeAlarmTask(void *pvParameters) {
       lastStatusLogMs = millis();
       Serial.printf("[Status] %02d:%02d:%02d  GPS=%s sats=%u  RTC=%s  DMA free=%u min=%u\n",
                     nowLocal.hour(), nowLocal.minute(), nowLocal.second(),
-                    timeManager.isGpsLocked() ? "LOCK" : "searching",
+                    timeManager.isGpsLocked() ? "LOCK" : timeManager.sourceName(),
                     timeManager.satelliteCount(),
                     timeManager.isRtcPresent() ? "ok" : "MISSING",
                     heap_caps_get_free_size(MALLOC_CAP_DMA),
@@ -148,6 +153,16 @@ void uiDisplayTask(void *pvParameters) {
 
       char name[LAB_NAME_MAX_LEN + 1];
       labName.get(name, sizeof(name));
+      if (!timeManager.isTimeValid()) {
+        strlcpy(hmBuf, "--:--", sizeof(hmBuf));
+      } else {
+        // On holidays and while paused, the footer alternates with "NO BELLS".
+        DateTime d = timeManager.now();
+        if ((millis() / 3000) % 2 &&
+            alarmManager.isQuiet(d.year() * 10000UL + d.month() * 100UL + d.day())) {
+          strlcpy(name, "NO BELLS", sizeof(name));
+        }
+      }
       LabScreenData data;
       data.footerText = name;
       data.timeHM = hmBuf;
