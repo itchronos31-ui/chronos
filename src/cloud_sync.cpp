@@ -4,7 +4,7 @@
 #include <WiFiClientSecure.h>
 #include <stdarg.h>
 
-static const char *kFirmwareVersion = "2.0.0";
+static const char *kFirmwareVersion = "2.1.0";
 
 // Field-by-field compare (memcmp would also compare padding and bytes after the label's NUL).
 static bool sameAlarm(const Alarm &a, const Alarm &b) {
@@ -28,12 +28,13 @@ void CloudSync::begin(AlarmManager *alarms, TimeManager *time, LabName *labName,
   Preferences prefs;
   prefs.begin(NVS_NAMESPACE, false);
   // Keys renamed from the two-lab firmware's (64-bit mask over both labs, lab-aware schedule
-  // revision): drop those so the first sync re-uploads/re-downloads cleanly.
-  for (const char *old : {"clouddirty", "cloudrev", "cloudseed"}) {
+  // revision), and the revision from before holidays ("cloudrev1"): drop those so the first
+  // sync re-uploads/re-downloads cleanly.
+  for (const char *old : {"clouddirty", "cloudrev", "cloudseed", "cloudrev1"}) {
     if (prefs.isKey(old)) prefs.remove(old);
   }
   dirty_ = prefs.getULong("cloudmask", 0);
-  rev_ = prefs.getLong64("cloudrev1", 0);
+  rev_ = prefs.getLong64("cloudrev2", 0);
   settingsRev_ = prefs.getLong64("cloudsetrev", 0);
   // First boot with cloud sync: upload the alarms already on the clock (set up with the
   // buttons or older firmware) instead of letting the empty cloud schedule erase them.
@@ -54,7 +55,7 @@ void CloudSync::taskEntry(void *self) { static_cast<CloudSync *>(self)->run(); }
 
 uint32_t CloudSync::utcNow() const {
   DateTime now = time_->now();
-  if (now.year() < GPS_MIN_VALID_YEAR) return 0;
+  if (!time_->isTimeValid()) return 0;
   return now.unixtime() - (int32_t)time_->timezoneOffsetMinutes() * 60;
 }
 
@@ -160,6 +161,9 @@ bool CloudSync::syncOnce() {
     o["s"] = i + 1;
     o["u"] = a.used;
     if (!a.used) continue;
+    // Editing a slot makes it ALARM_WAITING, so this one was only switched on/off: tell the
+    // cloud, or the change waiting there would be replaced by this approved version.
+    if (a.pending == ALARM_CHANGE_WAITING) o["t"] = true;
     a.label[ALARM_LABEL_MAX_LEN - 1] = '\0';
     // Match the database's rules so one odd panel value can't block every later sync.
     o["e"] = a.enabled && (a.dayMask & DAYMASK_DAILY) != 0;
@@ -176,13 +180,14 @@ bool CloudSync::syncOnce() {
     JsonObject st = req["p_status"].to<JsonObject>();
     DateTime now = time_->now();
     char buf[24], ssid[33], ip[16];
-    snprintf(buf, sizeof(buf), "%04u-%02u-%02u %02u:%02u:%02u", now.year(), now.month(), now.day(),
+    if (!time_->isTimeValid()) strlcpy(buf, "Not set", sizeof(buf));
+    else snprintf(buf, sizeof(buf), "%04u-%02u-%02u %02u:%02u:%02u", now.year(), now.month(), now.day(),
              now.hour(), now.minute(), now.second());
     network_->ssid(ssid, sizeof(ssid));
     network_->ipString(ip, sizeof(ip));
     bool locked = time_->isGpsLocked();
     st["time"] = buf;
-    st["source"] = locked ? "GPS" : (time_->isRtcPresent() ? "RTC" : "none");
+    st["source"] = time_->sourceName();
     st["gps"] = locked ? "LOCKED" : (time_->isGpsReceivingData() ? "NO FIX" : "NO DATA");
     st["sats"] = time_->satelliteCount();
     st["rtc"] = time_->isRtcPresent();
@@ -220,7 +225,9 @@ bool CloudSync::syncOnce() {
   http.addHeader("Content-Type", "application/json");
   http.addHeader("apikey", SUPABASE_ANON_KEY);
   http.addHeader("Authorization", String("Bearer ") + SUPABASE_ANON_KEY);
+  const unsigned long sentMs = millis();
   int code = http.POST(body);
+  const unsigned long repliedMs = millis();
   body = String(); // free before the response arrives
   String resp = code > 0 ? http.getString() : String();
   http.end();
@@ -257,6 +264,10 @@ bool CloudSync::syncOnce() {
     return false;
   }
 
+  // ---- Time: as good as the reply was quick, so a slow one is skipped ----
+  int64_t serverMs = doc["now"] | (int64_t)0;
+  if (serverMs > 0 && repliedMs - sentMs < 8000) time_->setFromNetwork(serverMs, repliedMs);
+
   // ---- Upload accepted: drop what was sent (unless edited again meanwhile) ----
   xSemaphoreTake(mutex_, portMAX_DELAY);
   while (evCount_ && events_[evHead_].id <= lastEventId) {
@@ -285,7 +296,8 @@ bool CloudSync::syncOnce() {
       Alarm &a = want[idx];
       a.used = true;
       a.enabled = o["e"] | false;
-      a.pending = (o["ap"] | true) ? 0 : 1; // not approved yet: keep it, but don't ring it
+      a.pending = !(o["ap"] | true) ? ALARM_WAITING
+                  : (o["chg"] | false) ? ALARM_CHANGE_WAITING : ALARM_APPROVED;
       a.hour = o["h"] | 0;
       a.minute = o["m"] | 0;
       a.dayMask = o["d"] | 0;
@@ -298,11 +310,19 @@ bool CloudSync::syncOnce() {
     uint8_t changed = 0;
     for (uint8_t i = 0; i < MAX_ALARMS; i++) {
       if (stillDirty & (1UL << i)) continue; // a newer panel edit is still waiting to upload
-      if (!sameAlarm(alarms_->getAlarm(i), want[i])) {
+      if (!sameAlarm(alarms_->getAlarm(i), want[i]) || alarms_->hasKeptVersion(i)) {
         alarms_->saveAlarm(i, want[i]);
         changed++;
       }
     }
+    HolidayRange hol[MAX_HOLIDAYS];
+    uint8_t holCount = 0;
+    for (JsonArrayConst r : doc["hol"].as<JsonArrayConst>()) {
+      if (holCount >= MAX_HOLIDAYS) break;
+      hol[holCount++] = {r[0] | 0UL, r[1] | 0UL};
+    }
+    alarms_->setQuiet(doc["paused"] | false, hol, holCount);
+
     const char *name = doc["lab"] | "";
     char cur[LAB_NAME_MAX_LEN + 1];
     labName_->get(cur, sizeof(cur));
@@ -310,7 +330,7 @@ bool CloudSync::syncOnce() {
     rev_ = doc["rev"] | (int64_t)0;
     Preferences prefs;
     prefs.begin(NVS_NAMESPACE, false);
-    prefs.putLong64("cloudrev1", rev_);
+    prefs.putLong64("cloudrev2", rev_);
     prefs.end();
     Serial.printf("[Cloud] Schedule rev %lld applied (%u slot(s) changed)\n", (long long)rev_,
                   changed);
@@ -344,7 +364,7 @@ bool CloudSync::syncOnce() {
       buzzers_->requestTestBeep();
     } else if (strcmp(cmd, "wifisetup") == 0) {
       network_->requestSetup();
-    } else if (strcmp(cmd, "settime") == 0 && time_->isRtcPresent()) {
+    } else if (strcmp(cmd, "settime") == 0) {
       int y = args["y"] | 0, mo = args["mo"] | 0, d = args["d"] | 0;
       int h = args["h"] | -1, mi = args["mi"] | -1, s = args["s"] | 0;
       if (y >= 2024 && y <= 2099 && mo >= 1 && mo <= 12 && d >= 1 && d <= 31 && h >= 0 &&

@@ -154,6 +154,11 @@ class _ApprovalCard extends StatelessWidget {
               '${describeDays(a.days)} · ${chimeNames[a.chime]} · '
               '${durationLabel(a.duration)}${a.enabled ? '' : ' · switched off'}',
             ),
+            if (a.live case final v?)
+              Text(
+                'Now: ${formatTime(context, v.hour, v.minute)} ${v.label}, '
+                '${describeDays(v.days)}. Keeps ringing unless you approve.',
+              ),
             Text(
               'Requested by ${a.updatedBy.isEmpty ? 'unknown' : a.updatedBy}'
               '${a.updatedBy == 'panel' ? ' (buttons on the clock)' : ''}',

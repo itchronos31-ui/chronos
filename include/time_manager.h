@@ -7,7 +7,9 @@
 #include <Preferences.h>
 #include "config.h"
 
-// Precision time engine: GPS (primary, atomic UTC) with DS3231 RTC fallback/backup.
+// Precision time engine. Sources, best first: GPS, the server time that comes with every cloud
+// check-in, the DS3231 RTC (survives power loss), or a time entered by hand. Until one of them
+// has given a real time, isTimeValid() is false and nothing may ring.
 // Call begin() once, update() every loop iteration (non-blocking).
 class TimeManager {
 public:
@@ -16,6 +18,13 @@ public:
 
   // Local time = UTC + timezoneOffsetMinutes, derived from whichever source is authoritative.
   DateTime now() const;
+
+  // False until a real time is known (e.g. just booted, no GPS, RTC battery dead, offline).
+  bool isTimeValid() const;
+  // "GPS", "Internet", "RTC" (also covers a time set by hand) or "none".
+  const char *sourceName() const;
+  // Server time from a cloud check-in: UTC in ms, as it was at millis() == atMs.
+  void setFromNetwork(int64_t utcMs, unsigned long atMs);
 
   bool isGpsLocked() const;
   bool isGpsReceivingData() const; // any NMEA bytes recently (false = wiring/baud/power issue)
@@ -29,7 +38,7 @@ public:
   bool use12HourFormat() const;
   void setUse12HourFormat(bool v); // persists to NVS immediately
 
-  // Manual set (local time as entered by the user); stored to RTC immediately.
+  // Manual set (local time as entered by the user); stored to the RTC if there is one.
   void setManualDateTime(const DateTime &localDt);
 
   // Formats "HH:MM:SS" or "HH:MM:SS AM/PM" per use12HourFormat().
@@ -56,13 +65,20 @@ private:
   int16_t tzOffsetMinutes_ = DEFAULT_UTC_OFFSET_MINUTES;
   bool use12h_ = DEFAULT_USE_12H_FORMAT;
 
-  unsigned long lastRtcSyncFromGpsMs_ = 0;
-  bool rtcSyncedFromGps_ = false;
+  unsigned long lastRtcSyncMs_ = 0; // last time a better source corrected the RTC
+  bool rtcSynced_ = false;
+  bool rtcTrusted_ = false; // stored in flash; see writeRtc()
 
-  // GPS time is anchored when a fixed RMC sentence arrives and advanced with millis() between
-  // sentences, so the clock keeps ticking smoothly and stops being trusted once sentences stop.
+  // The clock itself: a known UTC time, advanced with millis(). Every source sets it.
+  bool timeValid_ = false;
+  uint32_t anchorUnix_ = 0;
+  unsigned long anchorMs_ = 0;
+  unsigned long lastRtcReadMs_ = 0;
+  bool networkSeen_ = false;
+  unsigned long lastNetworkMs_ = 0;
+
+  // When the last RMC sentence with a fix arrived; GPS counts as locked while they keep coming.
   bool gpsAnchorValid_ = false;
-  uint32_t gpsAnchorUnix_ = 0;
   unsigned long gpsAnchorMs_ = 0;
   unsigned long lastGpsByteMs_ = 0;
   bool gpsEverReceived_ = false;
@@ -90,6 +106,13 @@ private:
   mutable SemaphoreHandle_t mutex_ = nullptr;
 
   // Assumes the caller already holds mutex_.
+  void setAnchor(uint32_t utc, unsigned long atMs);
+  uint32_t utcNow() const;
+  bool networkRecent() const;
+  bool readRtc(uint32_t &utc) const;
+  void correctRtc(uint32_t utc);
+  void writeRtc(uint32_t utc);
+  void maintainAnchor();
   DateTime utcFromGps() const;
   void onGpsSentence();
   void applyGpsProbe(uint8_t idx);

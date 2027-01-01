@@ -140,6 +140,7 @@
 // ALARMS
 // =====================================================================================
 #define MAX_ALARMS 20
+#define MAX_HOLIDAYS 40 // upcoming date ranges without bells (same limit in the database)
 #define ALARM_LABEL_MAX_LEN 16
 
 enum AlarmDayMask : uint8_t {

@@ -62,11 +62,13 @@ String two(int n) => n.toString().padLeft(2, '0');
 Alarm? findDuplicate(Alarm candidate, Iterable<Alarm> existing) {
   for (final o in existing) {
     if (o.id != null && o.id == candidate.id) continue;
-    if (o.status == AlarmStatus.rejected) continue;
-    if (o.hour == candidate.hour &&
-        o.minute == candidate.minute &&
-        (o.days & candidate.days) != 0) {
-      return o;
+    // An approved version still ringing while its change waits takes up its time too.
+    for (final v in [if (o.status != AlarmStatus.rejected) o, ?o.live]) {
+      if (v.hour == candidate.hour &&
+          v.minute == candidate.minute &&
+          (v.days & candidate.days) != 0) {
+        return v;
+      }
     }
   }
   return null;
@@ -97,6 +99,9 @@ class Alarm {
   final String reviewedBy;
   final String reviewNote;
 
+  /// The approved version that keeps ringing while a change waits (or was rejected).
+  final Alarm? live;
+
   const Alarm({
     this.id,
     this.slot,
@@ -112,6 +117,7 @@ class Alarm {
     this.status = AlarmStatus.pending,
     this.reviewedBy = '',
     this.reviewNote = '',
+    this.live,
   });
 
   factory Alarm.fromMap(Map<String, dynamic> m) => Alarm(
@@ -131,6 +137,31 @@ class Alarm {
     status: parseStatus(m['status'] as String?),
     reviewedBy: (m['reviewed_by'] as String?) ?? '',
     reviewNote: (m['review_note'] as String?) ?? '',
+    live: m['live'] == null ? null : _liveFromMap(m['live'] as Map),
+  );
+
+  static Alarm _liveFromMap(Map m) => Alarm(
+    hour: m['h'] as int,
+    minute: m['m'] as int,
+    days: m['d'] as int,
+    duration: m['dur'] as int,
+    chime: m['c'] as int,
+    label: m['lb'] as String,
+    status: AlarmStatus.approved,
+    reviewedBy: (m['by'] as String?) ?? '',
+  );
+
+  /// This alarm with the schedule of [v] (to go back to the approved version).
+  Alarm withScheduleOf(Alarm v) => Alarm(
+    id: id,
+    slot: slot,
+    enabled: enabled,
+    hour: v.hour,
+    minute: v.minute,
+    days: v.days,
+    duration: v.duration,
+    chime: v.chime,
+    label: v.label,
   );
 
   /// Columns the app writes (slot, approval status and updated_by/at are set by the
@@ -152,6 +183,7 @@ class Alarm {
     String? reviewNote,
     String? updatedBy,
     DateTime? updatedAt,
+    bool clearLive = false,
   }) => Alarm(
     id: id,
     slot: slot,
@@ -167,6 +199,7 @@ class Alarm {
     status: status ?? this.status,
     reviewedBy: reviewedBy ?? this.reviewedBy,
     reviewNote: reviewNote ?? this.reviewNote,
+    live: clearLive ? null : live,
   );
 
   int get minuteOfDay => hour * 60 + minute;
@@ -181,6 +214,43 @@ class Alarm {
       label == o.label;
 }
 
+/// Days without bells, both dates included.
+class Holiday {
+  final String? id;
+  final String name;
+  final DateTime start;
+  final DateTime end;
+  const Holiday({
+    this.id,
+    required this.name,
+    required this.start,
+    required this.end,
+  });
+
+  factory Holiday.fromMap(Map<String, dynamic> m) => Holiday(
+    id: m['id'] as String,
+    name: m['name'] as String,
+    start: DateTime.parse(m['start_date'] as String),
+    end: DateTime.parse(m['end_date'] as String),
+  );
+
+  static String _date(DateTime d) => '${d.year}-${two(d.month)}-${two(d.day)}';
+
+  Map<String, dynamic> toWrite() => {
+    'name': name,
+    'start_date': _date(start),
+    'end_date': _date(end),
+  };
+
+  bool isOver(DateTime now) =>
+      DateTime(now.year, now.month, now.day).isAfter(end);
+
+  bool covers(DateTime day) {
+    final d = DateTime(day.year, day.month, day.day);
+    return !d.isBefore(start) && !d.isAfter(end);
+  }
+}
+
 class Profile {
   final String id;
   final String username;
@@ -192,6 +262,9 @@ class Profile {
   final bool canApprove;
   final bool active;
   final DateTime createdAt;
+
+  /// May change holidays and pause the bells.
+  bool get canManageBells => isAdmin || canApprove;
 
   const Profile({
     required this.id,

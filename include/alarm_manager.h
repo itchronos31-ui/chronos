@@ -2,13 +2,27 @@
 
 #include <Arduino.h>
 #include <Preferences.h>
+#include <RTClib.h>
 #include "config.h"
+
+enum AlarmApproval : uint8_t {
+  ALARM_APPROVED = 0,
+  ALARM_WAITING = 1,        // not approved: shown on the panel but doesn't ring
+  ALARM_CHANGE_WAITING = 2, // approved and ringing; a change to it waits in the app
+};
+
+enum DueResult : uint8_t { DUE_NONE, DUE_RING, DUE_QUIET_DAY };
+
+// Dates as yyyymmdd numbers, both inclusive.
+struct HolidayRange {
+  uint32_t start;
+  uint32_t end;
+};
 
 // Slots are numbered 1..MAX_ALARMS on screen and in the cloud; arrays use index 0..MAX_ALARMS-1.
 struct Alarm {
   bool enabled = false;      // rings when due (a used alarm can be switched off)
-  uint8_t pending = 0;       // 1 = waiting for a superintendent's approval: shown on the
-                             // panel but never rings. (This byte was the lab target in the
+  uint8_t pending = 0;       // An AlarmApproval value. (This byte was the lab target in the
                              // two-lab firmware, where Comlab 1 saved 0, so old saves load
                              // as approved.)
   uint8_t hour = 7;
@@ -32,7 +46,17 @@ public:
   // while Core 0's checkDue() or a concurrent saveAlarm() is mid-write.
   Alarm getAlarm(uint8_t index) const;
 
+  // Also drops a version kept by savePanelAlarm(): the cloud's answer replaces it.
   void saveAlarm(uint8_t index, const Alarm &alarm);
+
+  // Saves an edit made with the clock's buttons. If it needs approval, the version approved
+  // before keeps ringing until the cloud answers (also while offline and across restarts).
+  void savePanelAlarm(uint8_t index, const Alarm &alarm);
+  bool hasKeptVersion(uint8_t index) const;
+
+  // Holidays and "pause all bells", from the cloud; kept across restarts.
+  void setQuiet(bool paused, const HolidayRange *ranges, uint8_t count);
+  bool isQuiet(uint32_t yyyymmdd) const; // no bells on this date
 
   // Frees the slot (back to defaults, used = false) and persists it.
   void deleteAlarm(uint8_t index);
@@ -44,17 +68,24 @@ public:
   // shared day is a duplicate. Returns that alarm's index, or -1.
   int findConflict(uint8_t index, const Alarm &alarm) const;
 
-  // Pending (unapproved) alarms never match.
-  // Call once per minute-boundary from the scheduler task. `nowMinuteToken` must be an
-  // absolute, non-wrapping minute counter (e.g. unixtime()/60) — using minute-of-day alone
-  // for the "already fired" guard would make every alarm fire exactly once, ever, since
-  // minute-of-day repeats every 24h. On a match, copies the alarm into `out` (a copy, not a
+  // Unapproved alarms never match. DUE_QUIET_DAY = one is due, but it's a holiday or the bells
+  // are paused, so it must not ring.
+  // Call once per minute-boundary from the scheduler task, with a valid local time. On a match, copies the alarm into `out` (a copy, not a
   // pointer into alarms_[], which saveAlarm() may change right after the lock is released).
-  bool checkDue(uint8_t hour, uint8_t minute, uint8_t dayMask, uint32_t nowMinuteToken,
-                Alarm &out);
+  DueResult checkDue(const DateTime &now, Alarm &out);
 
 private:
   Alarm alarms_[MAX_ALARMS];
+  Alarm kept_[MAX_ALARMS]; // see savePanelAlarm(); used = false when there is none
+
+  struct Quiet {
+    bool paused = false;
+    uint8_t count = 0;
+    HolidayRange ranges[MAX_HOLIDAYS] = {};
+  } quiet_;
+
+  void store(uint8_t index, const Alarm &alarm, const Alarm &kept);
+  bool isQuietLocked(uint32_t yyyymmdd) const;
   Preferences prefs_;
 
   // Absolute epoch-minute each slot last fired at (UINT32_MAX = never fired). Must be

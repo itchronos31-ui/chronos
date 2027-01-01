@@ -232,6 +232,56 @@ class Repo {
           params: {'p_id': a.id, 'p_approve': approve, 'p_note': note},
         );
 
+  // ---- Holidays and pause ----
+  static Stream<List<Holiday>> holidaysStream() => isDemo
+      ? _demo!.holidaysStream()
+      : _live(
+          () => _db
+              .from('holidays')
+              .stream(primaryKey: ['id'])
+              .map(
+                (rows) =>
+                    rows.map(Holiday.fromMap).toList()
+                      ..sort((a, b) => a.start.compareTo(b.start)),
+              ),
+        );
+
+  static Stream<bool> pausedStream() => isDemo
+      ? _demo!.pausedStream()
+      : _live(
+          () => _db
+              .from('bell_pause')
+              .stream(primaryKey: ['id'])
+              .map((rows) => rows.isNotEmpty && rows.first['paused'] == true),
+        );
+
+  static Future<void> addHoliday(Holiday h) =>
+      isDemo ? _demo!.addHoliday(h) : _db.from('holidays').insert(h.toWrite());
+
+  static Future<void> deleteHoliday(Holiday h) async {
+    if (isDemo) return _demo!.deleteHoliday(h);
+    final rows = await _db
+        .from('holidays')
+        .delete()
+        .eq('id', h.id!)
+        .select('id');
+    if (rows.isEmpty) {
+      throw const AppError('Already removed, or you can\'t change holidays');
+    }
+  }
+
+  static Future<void> setPaused(bool paused) async {
+    if (isDemo) return _demo!.setPaused(paused);
+    final rows = await _db
+        .from('bell_pause')
+        .update({'paused': paused})
+        .eq('id', 1)
+        .select('id');
+    if (rows.isEmpty) {
+      throw const AppError('You are not allowed to do that');
+    }
+  }
+
   // ---- Users (admin) ----
   static Future<List<Profile>> users() async {
     if (isDemo) return _demo!.users();

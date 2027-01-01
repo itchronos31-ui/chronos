@@ -1,9 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../models.dart';
 import '../repo.dart';
 import '../widgets.dart';
 import 'alarm_edit_screen.dart';
+import 'holidays_screen.dart';
 
 /// The lab's alarm schedule, live-updated from Supabase. Every user can add, edit, switch
 /// on/off and delete alarms; changes by non-superintendents wait for approval before they
@@ -20,11 +23,44 @@ class AlarmsScreen extends StatefulWidget {
 
 class _AlarmsScreenState extends State<AlarmsScreen> {
   late final Stream<List<Alarm>> _stream = Repo.alarmsStream();
+  late final StreamSubscription<List<Holiday>> _holidaysSub;
+  late final StreamSubscription<bool> _pausedSub;
+  List<Holiday> _holidays = const [];
+  bool _paused = false;
+
+  void _openHolidays() => Navigator.push(
+    context,
+    MaterialPageRoute<void>(
+      builder: (_) => HolidaysScreen(canManage: widget.profile.canManageBells),
+    ),
+  );
 
   @override
   void initState() {
     super.initState();
     Repo.loadLabName().catchError((_) {}); // keeps the default when offline
+    _holidaysSub = Repo.holidaysStream().listen(
+      (h) => setState(() => _holidays = h),
+      onError: (_) {},
+    );
+    _pausedSub = Repo.pausedStream().listen(
+      (p) => setState(() => _paused = p),
+      onError: (_) {},
+    );
+  }
+
+  @override
+  void dispose() {
+    _holidaysSub.cancel();
+    _pausedSub.cancel();
+    super.dispose();
+  }
+
+  /// Why nothing rings today, or null on a normal day.
+  String? get _quietReason {
+    if (_paused) return 'All bells are paused.';
+    final today = _holidays.where((h) => h.covers(DateTime.now()));
+    return today.isEmpty ? null : 'No bells today: ${today.first.name}.';
   }
 
   Future<void> _openEditor(List<Alarm> all, {Alarm? alarm}) async {
@@ -69,6 +105,11 @@ class _AlarmsScreenState extends State<AlarmsScreen> {
                     child: Text('${all.length} of $maxAlarms used'),
                   ),
                 ),
+              IconButton(
+                tooltip: 'Holidays and pause',
+                onPressed: _openHolidays,
+                icon: const Icon(Icons.event_busy),
+              ),
             ],
           ),
           floatingActionButton: FloatingActionButton.extended(
@@ -91,6 +132,17 @@ class _AlarmsScreenState extends State<AlarmsScreen> {
                 )
               : Column(
                   children: [
+                    if (_quietReason case final reason?)
+                      Material(
+                        color: Theme.of(context).colorScheme.tertiaryContainer,
+                        child: ListTile(
+                          dense: true,
+                          onTap: _openHolidays,
+                          leading: const Icon(Icons.notifications_off_outlined),
+                          title: Text(reason),
+                          trailing: const Icon(Icons.chevron_right),
+                        ),
+                      ),
                     _PendingBanner(
                       count: all
                           .where((a) => a.status == AlarmStatus.pending)
@@ -162,18 +214,25 @@ class AlarmStatusLine extends StatelessWidget {
   Widget build(BuildContext context) {
     final a = alarm;
     final cs = Theme.of(context).colorScheme;
+    final v = a.live;
+    // Shown with a waiting or rejected change: what the clock rings meanwhile.
+    final now = v == null
+        ? ''
+        : ' Current bell: ${formatTime(context, v.hour, v.minute)}, '
+              '${describeDays(v.days)}.';
     final (IconData icon, Color color, String text) = switch (a.status) {
       AlarmStatus.pending => (
         Icons.hourglass_top,
         Colors.orange.shade800,
-        'Waiting for approval',
+        v == null ? 'Waiting for approval' : 'Change waiting for approval.$now',
       ),
       AlarmStatus.rejected => (
         Icons.block,
         cs.error,
-        'Rejected${a.reviewedBy.isNotEmpty ? ' by ${a.reviewedBy}' : ''}'
+        '${v == null ? '' : 'Change '}'
+            '${v == null ? 'Rejected' : 'rejected'}${a.reviewedBy.isNotEmpty ? ' by ${a.reviewedBy}' : ''}'
             '${a.reviewNote.isNotEmpty ? ': ${a.reviewNote}' : ''}'
-            '. Change it to send it again.',
+            '.${v == null ? ' Change it to send it again.' : now}',
       ),
       AlarmStatus.approved => (
         Icons.verified_outlined,
@@ -222,7 +281,8 @@ class _AlarmTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final a = alarm;
     final t = Theme.of(context);
-    final dim = a.enabled && a.status != AlarmStatus.rejected
+    final dim =
+        a.enabled && (a.status != AlarmStatus.rejected || a.live != null)
         ? null
         : t.colorScheme.onSurfaceVariant.withValues(alpha: 0.6);
     return Dismissible(

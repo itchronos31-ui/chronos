@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:chronos_app/models.dart';
 import 'package:chronos_app/repo.dart';
 import 'package:chronos_app/screens/alarm_edit_screen.dart';
@@ -145,4 +147,40 @@ void main() {
     await t.pumpAndSettle();
     expect(find.text('Approve').hitTestable(), findsWidgets);
   });
+
+  for (final (user, manages) in [('rreyes', true), ('jdoe', false)]) {
+    testWidgets('$user: holidays screen, can change it: $manages', (t) async {
+      t.view.physicalSize = const Size(1080, 2340);
+      t.view.devicePixelRatio = 3;
+      addTearDown(t.view.reset);
+      Repo.signInDemo(user);
+      await t.pumpWidget(
+        MaterialApp(
+          theme: chronosTheme(),
+          home: HomeShell(
+            profile: Repo.demoProfile.value!,
+            onProfileChanged: () {},
+          ),
+        ),
+      );
+      await t.pumpAndSettle(const Duration(milliseconds: 300));
+      await t.tap(find.byTooltip('Holidays and pause'));
+      await t.pumpAndSettle();
+      final sw = find.byType(SwitchListTile);
+      expect(t.widget<SwitchListTile>(sw).onChanged != null, manages);
+      expect(find.text('Add holiday'), manages ? findsOneWidget : findsNothing);
+      if (!manages) return;
+      await t.tap(sw);
+      await t.pumpAndSettle();
+      await t.tap(find.text('Pause'));
+      await t.pumpAndSettle(const Duration(milliseconds: 300));
+      expect(t.widget<SwitchListTile>(sw).value, isTrue);
+      await t.pageBack();
+      await t.pumpAndSettle();
+      expect(find.text('All bells are paused.'), findsOneWidget);
+      unawaited(Repo.setPaused(false)); // finishes while pumping
+      await t.pumpAndSettle(const Duration(milliseconds: 300));
+      expect(find.text('All bells are paused.'), findsNothing);
+    });
+  }
 }

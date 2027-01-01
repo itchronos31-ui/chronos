@@ -115,6 +115,20 @@ class _AlarmEditScreenState extends State<AlarmEditScreen> {
     if (ok) Navigator.pop(context);
   }
 
+  /// Drops the waiting or rejected change; the approved version needs no new approval.
+  Future<void> _keepCurrent() async {
+    final a = widget.alarm!;
+    setState(() => _busy = true);
+    final ok = await runWithFeedback(
+      context,
+      () => Repo.updateAlarm(a.withScheduleOf(a.live!)),
+      success: 'Change dropped',
+    );
+    if (!mounted) return;
+    setState(() => _busy = false);
+    if (ok) Navigator.pop(context);
+  }
+
   Future<void> _delete() async {
     final a = widget.alarm!;
     if (!await confirm(
@@ -153,6 +167,11 @@ class _AlarmEditScreenState extends State<AlarmEditScreen> {
         children: [
           if (!_isNew && widget.alarm!.status != AlarmStatus.approved) ...[
             AlarmStatusLine(alarm: widget.alarm!),
+            if (widget.alarm!.live != null)
+              TextButton(
+                onPressed: _busy ? null : _keepCurrent,
+                child: const Text('Drop the change and keep the current bell'),
+              ),
             const SizedBox(height: 12),
           ],
           Card(
@@ -313,7 +332,10 @@ class _AlarmEditScreenState extends State<AlarmEditScreen> {
                   child: Text(
                     _isNew
                         ? 'Rings once a superintendent approves it.'
-                        : 'Changes need a superintendent\'s approval again.',
+                        : widget.alarm!.status == AlarmStatus.approved ||
+                              widget.alarm!.live != null
+                        ? 'The current bell keeps ringing until the change is approved.'
+                        : 'Changes need a superintendent\'s approval.',
                     textAlign: TextAlign.center,
                     style: TextStyle(color: t.colorScheme.onSurfaceVariant),
                   ),
