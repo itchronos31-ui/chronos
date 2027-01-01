@@ -14,9 +14,8 @@ bool DisplayManager::begin() {
     pins
   );
   mxconfig.clkphase = false;
-  // A 256x64 canvas at the library's 8-bit default color depth, double-buffered, doesn't
-  // fit in a classic ESP32's ~300KB internal DMA-capable RAM (no PSRAM on this board).
-  // Single-buffered + reduced color depth cuts that to a quarter. Tear-free updates are
+  // Single-buffered with reduced color depth to leave internal DMA-capable RAM for Wi-Fi/TLS
+  // (a classic ESP32 has no PSRAM). Tear-free updates are
   // instead handled by the off-screen frame + diff push in show() (see display_manager.h).
   mxconfig.double_buff = false;
   mxconfig.setPixelColorDepthBits(MATRIX_COLOR_DEPTH_BITS);
@@ -79,8 +78,7 @@ uint16_t DisplayManager::color565(uint8_t r, uint8_t g, uint8_t b) const {
 }
 
 // Prints `text` horizontally centered within [ox, ox+LAB_WIDTH) at the given top y, in the
-// given size/color. Clamps to the left edge of the viewport so an oversized string never
-// bleeds into the neighboring lab's viewport.
+// given size/color. Clamps to the left edge so an oversized string starts at the edge.
 static void printCentered(Adafruit_GFX *m, int16_t ox, int16_t y, uint8_t size,
                            uint16_t color, const char *text) {
   m->setTextSize(size);
@@ -96,10 +94,8 @@ static void printCentered(Adafruit_GFX *m, int16_t ox, int16_t y, uint8_t size,
 
 // Scrolls `text` right-to-left across [ox, ox+LAB_WIDTH) forever, driven purely by millis()
 // (no persistent per-call state needed). Draws character-by-character and skips any glyph
-// cell that isn't ENTIRELY inside the viewport — unlike printCentered, a marquee needs to
-// travel past both edges by design, and the underlying matrix has no per-viewport clip
-// rect, so without this a scrolling character could bleed pixels onto the *other* lab's
-// panel while it's mid-transit across this one's edge.
+// cell that isn't ENTIRELY inside the display, so characters entering or leaving at an edge
+// disappear cleanly instead of being drawn partly off-canvas.
 static void printMarquee(Adafruit_GFX *m, int16_t ox, int16_t y, uint8_t size,
                           uint16_t color, const char *text, uint16_t speedPxPerSec) {
   m->setTextSize(size);
@@ -120,12 +116,12 @@ static void printMarquee(Adafruit_GFX *m, int16_t ox, int16_t y, uint8_t size,
   }
 }
 
-void DisplayManager::drawClockScreen(uint8_t labIndex, const LabScreenData &data) {
-  int16_t ox = labOffsetX(labIndex);
+void DisplayManager::drawClockScreen(const LabScreenData &data) {
+  const int16_t ox = 0;
 
   gfx_->fillRect(ox, 0, LAB_WIDTH, LAB_HEIGHT, matrix_->color565(0, 0, 0));
 
-  // Top: scrolling header (size 2, yellow), identical text on both panels.
+  // Top: scrolling header (size 2, yellow).
   printMarquee(gfx_, ox, 0, 2, matrix_->color565(255, 255, 0), HEADER_MARQUEE_TEXT,
                HEADER_MARQUEE_SPEED_PX_PER_SEC);
 
@@ -148,8 +144,8 @@ void DisplayManager::drawClockScreen(uint8_t labIndex, const LabScreenData &data
   gfx_->fillCircle(ox + LAB_WIDTH - 14, 50, 2, rtcColor);
 }
 
-void DisplayManager::drawAlarmActive(uint8_t labIndex, const char *bannerText, bool flashOn) {
-  int16_t ox = labOffsetX(labIndex);
+void DisplayManager::drawAlarmActive(const char *bannerText, bool flashOn) {
+  const int16_t ox = 0;
   uint16_t bg = flashOn ? matrix_->color565(180, 0, 0) : matrix_->color565(0, 0, 0);
   uint16_t fg = flashOn ? matrix_->color565(255, 255, 255) : matrix_->color565(255, 60, 60);
 
@@ -164,9 +160,9 @@ void DisplayManager::drawAlarmActive(uint8_t labIndex, const char *bannerText, b
   gfx_->print(bannerText);
 }
 
-void DisplayManager::drawMenuLines(uint8_t labIndex, const char *title, const char *const *lines,
-                                    uint8_t lineCount, int8_t selectedLine) {
-  int16_t ox = labOffsetX(labIndex);
+void DisplayManager::drawMenuLines(const char *title, const char *const *lines,
+                                   uint8_t lineCount, int8_t selectedLine) {
+  const int16_t ox = 0;
   gfx_->fillRect(ox, 0, LAB_WIDTH, LAB_HEIGHT, matrix_->color565(0, 0, 0));
 
   gfx_->setTextSize(1);

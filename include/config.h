@@ -5,38 +5,28 @@
 // =====================================================================================
 // PANEL TOPOLOGY
 // =====================================================================================
-// Set to 1 if each lab uses TWO chained 64x64 panels (4 panels total across
-// both labs). Set to 0 if each lab uses ONE native 128x64 panel (2 panels total
-// across both labs).
-#if USE_64X64_QUAD_PANELS
+// One display: either ONE native 128x64 panel (default), or TWO 64x64 panels side by side
+// acting as one 128x64 display (set USE_64X64_DUAL_PANELS to 1).
+#if USE_64X64_DUAL_PANELS
 #define PANEL_RES_X 64
-#define PANELS_PER_LAB 2
+#define PANEL_CHAIN_LEN 2
 #else
-// Native 128x64 panels (2 panels total, 1 per lab)
 #define PANEL_RES_X 128
-#define PANELS_PER_LAB 1
+#define PANEL_CHAIN_LEN 1
 #endif
 #define PANEL_RES_Y 64
 
-// Total chain: both labs' panels daisy-chained together.
-#define PANEL_CHAIN_LEN (PANELS_PER_LAB * 2)
+#define LAB_WIDTH (PANEL_RES_X * PANEL_CHAIN_LEN) // 128
+#define LAB_HEIGHT PANEL_RES_Y                    // 64
+#define TOTAL_WIDTH LAB_WIDTH
+#define TOTAL_HEIGHT LAB_HEIGHT
 
-#define LAB_WIDTH (PANEL_RES_X * PANELS_PER_LAB) // 128
-#define LAB_HEIGHT PANEL_RES_Y                   // 64
-#define TOTAL_WIDTH (LAB_WIDTH * 2)              // 256
-#define TOTAL_HEIGHT LAB_HEIGHT                  // 64
-
-// Viewport X-offsets for each lab within the combined virtual canvas.
-#define LAB1_X_OFFSET 0
-#define LAB2_X_OFFSET LAB_WIDTH
-
-// Clock screen text. The header is identical scrolling text on both panels; the
-// footer is each panel's own lab label. The two footer texts are only the defaults —
-// each lab's name can be renamed from the web dashboard (stored in NVS, see LabNames).
+// Clock screen text: a scrolling header and the lab name as the footer. The footer text is
+// only the default; the name can be changed from the Android app (synced from Supabase,
+// stored in NVS).
 #define HEADER_MARQUEE_TEXT "INFORMATION TECHNOLOGY"
 #define HEADER_MARQUEE_SPEED_PX_PER_SEC 25
-#define LAB1_FOOTER_TEXT "COMLAB 1"
-#define LAB2_FOOTER_TEXT "COMLAB 2"
+#define LAB_FOOTER_TEXT "COMLAB 1"
 // Size-2 footer font is 12px per char, so 10 chars fill a 128px panel; 8 or fewer keeps the
 // name clear of the GPS/RTC status dots in the footer's top-right corner.
 #define LAB_NAME_MAX_LEN 10
@@ -58,9 +48,9 @@
 //     cannot drive an output (so they can't drive a speaker).
 //   - GPIO 0/2/15 are boot-strapping pins (sampled for boot mode at reset).
 // After placing the 14 HUB75 pins, only {0, 2, 16, 21, 22, 34, 35, 36, 39} were
-// left, plus 17 (freed by moving GPS RX onto an input-only pin). That's just
-// barely enough for 2 speaker outputs + I2C + UART + 4 buttons — see the IMPORTANT
-// notes below.
+// left, plus 17 (freed by moving GPS RX onto an input-only pin): enough for the speaker
+// output + I2C + UART + 4 buttons, with GPIO16 now spare (it drove the removed second
+// speaker) — see the IMPORTANT notes below.
 
 // --- HUB75 Matrix ---
 #define PIN_R1 25
@@ -78,15 +68,14 @@
 #define PIN_OE 32
 #define PIN_CLK 4
 
-// --- Speakers (PAM8403 stereo amplifier: L = Comlab 1, R = Comlab 2) ---
-// Each pin outputs a PWM tone. Wire each one through a divider so the 3.3V signal doesn't
-// clip the amp's input (it reaches full output at well under 1V):
-//   GPIO --[10k]--+-- PAM8403 L (or R) input
+// --- Speaker (PAM8403 amplifier, one channel) ---
+// The pin outputs a PWM tone. Wire it through a divider so the 3.3V signal doesn't clip the
+// amp's input (it reaches full output at well under 1V):
+//   GPIO --[10k]--+-- PAM8403 L input
 //                 +--[1k]-- GND      (optional 10nF from input to GND smooths the tone)
 // and tie the PAM8403's GND to ESP32 GND. The 1k to GND also holds GPIO2 (a boot-strapping
 // pin) LOW at reset, which is the state it needs.
-#define PIN_SPEAKER_LAB1 2  // -> PAM8403 L input
-#define PIN_SPEAKER_LAB2 16 // -> PAM8403 R input
+#define PIN_SPEAKER 2 // -> PAM8403 L input
 
 // --- RTC (DS3231) I2C --- (ESP32's conventional default I2C pins, unused by
 // anything else)
@@ -150,13 +139,8 @@
 // =====================================================================================
 // ALARMS
 // =====================================================================================
-#define MAX_ALARMS_PER_LAB 20
+#define MAX_ALARMS 20
 #define ALARM_LABEL_MAX_LEN 16
-
-enum AlarmTarget : uint8_t {
-  TARGET_LAB1 = 0,
-  TARGET_LAB2 = 1
-};
 
 enum AlarmDayMask : uint8_t {
   DAY_SUN = 1 << 0,
@@ -191,11 +175,8 @@ enum ChimeStyle : uint8_t {
 // Volume is set by the PWM duty cycle (a narrower pulse carries less energy at the note's
 // pitch); 50% duty is the loudest.
 #define SPEAKER_LEDC_RESOLUTION_BITS 10 // fixed: ledcWriteTone() always uses 10 bits
-// Channels 0/1 would share one LEDC timer (timer = channel / 2), and the timer sets the
-// pitch, so one lab's notes would retune the other's. 0 and 2 get separate timers.
-#define SPEAKER_LEDC_CHANNEL_LAB1 0
-#define SPEAKER_LEDC_CHANNEL_LAB2 2
-#define DEFAULT_VOLUME_PERCENT 60 // 0-100, changeable from Diagnostics (menu or web)
+#define SPEAKER_LEDC_CHANNEL 0
+#define DEFAULT_VOLUME_PERCENT 60 // 0-100, changeable from Diagnostics (panel or app)
 
 // =====================================================================================
 // BUTTONS
@@ -208,18 +189,46 @@ enum ChimeStyle : uint8_t {
 #define BUTTON_EVENT_QUEUE_LEN 8
 
 // =====================================================================================
-// WEB DASHBOARD (Wi-Fi access point)
+// WI-FI (station mode: the clock joins an existing hotspot / router)
 // =====================================================================================
-// The ESP32 hosts its own Wi-Fi network; join it and open http://192.168.4.1 (most phones
-// open it automatically through the captive-portal prompt).
-#define WIFI_AP_SSID "Chronos"
-#define WIFI_AP_PASSWORD "chronos123" // 8+ chars (WPA2); "" = open network
-#define WIFI_AP_CHANNEL 11 // 1 and 6 are taken by nearby hotspots
-#define WIFI_AP_MAX_CLIENTS 4
-#define WIFI_AP_TX_POWER WIFI_POWER_11dBm // lower = less supply sag; raise for more range
-#define WEB_ADMIN_USER "admin"
-#define WEB_ADMIN_DEFAULT_PASSWORD "admin123" // changeable from the dashboard
-#define WEB_MAX_SESSIONS 4
+// The board connects to this network as a normal client (it needs internet through it to
+// reach Supabase). Turn on a phone hotspot (or use the lab router) with these credentials, or
+// enter different ones on the setup page below, which stores them in NVS.
+#define WIFI_DEFAULT_SSID "Chronos-Hotspot"
+#define WIFI_DEFAULT_PASSWORD "chronos123"
+#define WIFI_HOSTNAME "chronos"
+#define WIFI_TX_POWER WIFI_POWER_11dBm // lower = less supply sag; raise for more range
+// If the hotspot can't be joined for this long, the board also opens its own setup network.
+// Join it from a phone and open http://192.168.4.1 to enter a different hotspot name and
+// password. The board keeps retrying the hotspot meanwhile and closes the setup network once
+// it's connected.
+#define WIFI_CONNECT_TIMEOUT_MS 30000UL
+#define WIFI_SETUP_AP_SSID "Chronos-Setup"
+#define WIFI_SETUP_AP_PASSWORD "chronos123" // 8+ chars (WPA2)
+
+// =====================================================================================
+// SUPABASE (cloud backend: users, roles, alarms, history)
+// =====================================================================================
+// The Android app works only through Supabase; the clock syncs with it over the hotspot's
+// internet connection. Fill these in from your Supabase project (Settings -> API) and from
+// the device row you created with supabase/migrations (see README "Supabase setup").
+#define SUPABASE_URL "https://yxofthmildhbgoxbnfva.supabase.co"
+#define SUPABASE_ANON_KEY "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Inl4b2Z0aG1pbGRoYmdveGJuZnZhIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTg3MzgwNzYsImV4cCI6MjExNDMxNDA3Nn0.AC7jm3j_5TeT5lmL18lq4VLRb4GcgExVVWADprutUew"
+#define CHRONOS_DEVICE_ID "comlab-clock-1"
+// CHRONOS_DEVICE_KEY (the clock's secret) lives in secrets.h, which Git ignores.
+#if !__has_include("secrets.h")
+#error "Copy include/secrets.example.h to include/secrets.h and set CHRONOS_DEVICE_KEY"
+#endif
+#include "secrets.h"
+#include "root_ca.h" // verifies Supabase's HTTPS certificate
+// How often the clock checks in. Each check-in is one HTTPS request: it uploads queued
+// events/panel edits and downloads the schedule only if something changed.
+#define CLOUD_SYNC_INTERVAL_MS 15000UL
+// Panel edits and alarm rings waiting for upload while offline (kept in RAM; oldest dropped).
+#define CLOUD_EVENT_QUEUE_LEN 24
+#define CLOUD_EVENT_MAX_LEN 96
+// Longest username the clock stores (as an alarm's "last edited by").
+#define USERNAME_MAX_LEN 16
 
 // =====================================================================================
 // NVS

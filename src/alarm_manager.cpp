@@ -1,177 +1,178 @@
 #include "alarm_manager.h"
 
-// Alarms are stored under a key naming their target and in-target slot ("a<target>_<slot>"),
-// not their flat array index, so changing MAX_ALARMS_PER_LAB never shifts saved alarms into
-// another lab's list.
-static void alarmKey(uint8_t slot, char *key, size_t keyLen) {
-  snprintf(key, keyLen, "a%u_%u", slot / MAX_ALARMS_PER_LAB, slot % MAX_ALARMS_PER_LAB);
+// Alarms are stored under "a0_<index>": the key format of the two-lab firmware's Comlab 1,
+// so alarms set up before the change load unchanged.
+static void alarmKey(uint8_t index, char *key, size_t keyLen) {
+  snprintf(key, keyLen, "a0_%u", index);
 }
 
-// Older firmware stored 10 slots per target under flat keys "al<target*10+slot>".
-#define LEGACY_ALARMS_PER_LAB 10
+// Older firmware stored 10 slots per lab under flat keys "al<lab*10+slot>"; Comlab 1's were
+// al0..al9.
+#define LEGACY_ALARMS 10
+
+// Alarm layout saved by firmware before the app (no used/editedBy fields). A slot saved in
+// this layout migrates as used if it was switched on.
+struct AlarmV1 {
+  bool enabled;
+  uint8_t target;
+  uint8_t hour;
+  uint8_t minute;
+  uint8_t dayMask;
+  uint16_t durationSec;
+  ChimeStyle chime;
+  char label[ALARM_LABEL_MAX_LEN];
+};
+
+// Reads a saved alarm in either layout. Returns false if the key is missing or unreadable.
+static bool readStoredAlarm(Preferences &prefs, const char *key, Alarm &out) {
+  if (!prefs.isKey(key)) return false;
+  size_t len = prefs.getBytesLength(key);
+  if (len == sizeof(Alarm)) {
+    if (prefs.getBytes(key, &out, sizeof(Alarm)) != sizeof(Alarm)) return false;
+    if (out.pending > 1) out.pending = 0;
+    return true;
+  }
+  if (len == sizeof(AlarmV1)) {
+    AlarmV1 v;
+    if (prefs.getBytes(key, &v, sizeof(v)) != sizeof(v)) return false;
+    out = Alarm();
+    out.enabled = v.enabled;
+    out.hour = v.hour;
+    out.minute = v.minute;
+    out.dayMask = v.dayMask;
+    out.durationSec = v.durationSec;
+    out.chime = v.chime;
+    memcpy(out.label, v.label, sizeof(out.label));
+    out.label[ALARM_LABEL_MAX_LEN - 1] = '\0';
+    out.used = v.enabled; // an old switched-off slot is treated as free
+    strlcpy(out.editedBy, "panel", sizeof(out.editedBy));
+    return true;
+  }
+  return false;
+}
 
 void AlarmManager::begin() {
   mutex_ = xSemaphoreCreateMutex();
   for (auto &m : lastFiredMinuteToken_) m = UINT32_MAX;
-  loadAll();
+
+  // Opened read-write (not read-only) so a fresh board's nonexistent namespace is silently
+  // created instead of logging an error on every first boot.
+  prefs_.begin(NVS_NAMESPACE, false);
+  for (uint8_t i = 0; i < MAX_ALARMS; i++) {
+    char key[16];
+    alarmKey(i, key, sizeof(key));
+    Alarm a;
+    bool loaded = readStoredAlarm(prefs_, key, a);
+    if (loaded) {
+      // Re-save a migrated (older-layout) alarm in the current layout.
+      if (prefs_.getBytesLength(key) != sizeof(Alarm)) prefs_.putBytes(key, &a, sizeof(Alarm));
+      alarms_[i] = a;
+    }
+    // One-time migration: move an alarm saved by much older firmware to its new key.
+    if (!loaded && i < LEGACY_ALARMS) {
+      char legacyKey[16];
+      snprintf(legacyKey, sizeof(legacyKey), "al%u", i);
+      if (readStoredAlarm(prefs_, legacyKey, a)) {
+        alarms_[i] = a;
+        loaded = true;
+        prefs_.putBytes(key, &a, sizeof(Alarm));
+        prefs_.remove(legacyKey);
+      }
+    }
+    if (!loaded) {
+      alarms_[i] = Alarm();
+      alarms_[i].used = false;
+    }
+
+    // Drop Comlab 2's alarms left over from the two-lab firmware (frees NVS space).
+    char oldLab2Key[16];
+    snprintf(oldLab2Key, sizeof(oldLab2Key), "a1_%u", i);
+    if (prefs_.isKey(oldLab2Key)) prefs_.remove(oldLab2Key);
+    if (i < LEGACY_ALARMS) {
+      snprintf(oldLab2Key, sizeof(oldLab2Key), "al%u", LEGACY_ALARMS + i);
+      if (prefs_.isKey(oldLab2Key)) prefs_.remove(oldLab2Key);
+    }
+  }
+  prefs_.end();
 }
 
-Alarm AlarmManager::getAlarm(uint8_t slot) const {
-  if (slot >= TOTAL_ALARM_SLOTS) return Alarm();
+Alarm AlarmManager::getAlarm(uint8_t index) const {
+  if (index >= MAX_ALARMS) return Alarm();
   xSemaphoreTake(mutex_, portMAX_DELAY);
-  Alarm a = alarms_[slot];
+  Alarm a = alarms_[index];
   xSemaphoreGive(mutex_);
   return a;
 }
 
-int AlarmManager::slotIndexForTarget(AlarmTarget target, uint8_t uiSlot) const {
-  if (uiSlot < 1 || uiSlot > MAX_ALARMS_PER_LAB) return -1;
-  return (int)target * MAX_ALARMS_PER_LAB + (uiSlot - 1);
-}
-
-void AlarmManager::saveAlarm(uint8_t slot, const Alarm &alarm) {
-  if (slot >= TOTAL_ALARM_SLOTS) return;
+void AlarmManager::saveAlarm(uint8_t index, const Alarm &alarm) {
+  if (index >= MAX_ALARMS) return;
 
   xSemaphoreTake(mutex_, portMAX_DELAY);
-  alarms_[slot] = alarm;
+  alarms_[index] = alarm;
   xSemaphoreGive(mutex_);
 
-  // Local Preferences (not prefs_) and the caller's copy (not alarms_[slot]): saveAlarm() is
-  // called from both the UI task and the web dashboard task, which must not share one handle
+  // Local Preferences (not prefs_) and the caller's copy (not alarms_[index]): saveAlarm() is
+  // called from both the UI task and the cloud sync task, which must not share one handle
   // or read the live array outside the lock.
   Preferences prefs;
   prefs.begin(NVS_NAMESPACE, false);
   char key[16];
-  alarmKey(slot, key, sizeof(key));
+  alarmKey(index, key, sizeof(key));
   prefs.putBytes(key, &alarm, sizeof(Alarm));
   prefs.end();
 }
 
-void AlarmManager::saveAll() {
-  prefs_.begin(NVS_NAMESPACE, false);
-  for (uint8_t i = 0; i < TOTAL_ALARM_SLOTS; i++) {
-    char key[16];
-    alarmKey(i, key, sizeof(key));
-    prefs_.putBytes(key, &alarms_[i], sizeof(Alarm));
-  }
-  prefs_.end();
+void AlarmManager::deleteAlarm(uint8_t index) {
+  if (index >= MAX_ALARMS) return;
+  Alarm empty;
+  empty.enabled = false;
+  empty.used = false;
+  saveAlarm(index, empty);
 }
 
-void AlarmManager::loadAll() {
-  // Opened read-write (not read-only) so a fresh board's nonexistent namespace is silently
-  // created instead of logging an error on every first boot.
-  prefs_.begin(NVS_NAMESPACE, false);
-  for (uint8_t i = 0; i < TOTAL_ALARM_SLOTS; i++) {
-    char key[16];
-    alarmKey(i, key, sizeof(key));
-    // isKey() check avoids calling getBytes() on a key that was never saved (every slot, on
-    // a fresh board) — getBytes() logs a NOT_FOUND error internally for a missing key, which
-    // is expected/harmless here but noisy across every slot every single boot.
-    bool loaded = false;
-    if (prefs_.isKey(key)) {
-      Alarm a;
-      if (prefs_.getBytes(key, &a, sizeof(Alarm)) == sizeof(Alarm)) {
-        alarms_[i] = a;
-        loaded = true;
-      }
-    }
-    // One-time migration: move an alarm saved by older firmware to its new key, keeping it
-    // in the same lab and slot number.
-    uint8_t slotInTarget = i % MAX_ALARMS_PER_LAB;
-    if (!loaded && slotInTarget < LEGACY_ALARMS_PER_LAB) {
-      char legacyKey[16];
-      snprintf(legacyKey, sizeof(legacyKey), "al%d",
-               (i / MAX_ALARMS_PER_LAB) * LEGACY_ALARMS_PER_LAB + slotInTarget);
-      if (prefs_.isKey(legacyKey)) {
-        Alarm a;
-        if (prefs_.getBytes(legacyKey, &a, sizeof(Alarm)) == sizeof(Alarm)) {
-          alarms_[i] = a;
-          loaded = true;
-          prefs_.putBytes(key, &a, sizeof(Alarm));
-          prefs_.remove(legacyKey);
-        }
-      }
-    }
-    if (!loaded) {
-      // Leave struct default; assign a sensible default target so slots are distinguishable.
-      alarms_[i].target = (AlarmTarget)(i / MAX_ALARMS_PER_LAB);
-      alarms_[i].enabled = false;
+int AlarmManager::findFreeSlot() const {
+  int found = -1;
+  xSemaphoreTake(mutex_, portMAX_DELAY);
+  for (uint8_t i = 0; i < MAX_ALARMS; i++) {
+    if (!alarms_[i].used) { found = i; break; }
+  }
+  xSemaphoreGive(mutex_);
+  return found;
+}
+
+int AlarmManager::findConflict(uint8_t index, const Alarm &alarm) const {
+  if (index >= MAX_ALARMS) return -1;
+  int found = -1;
+  xSemaphoreTake(mutex_, portMAX_DELAY);
+  for (uint8_t i = 0; i < MAX_ALARMS; i++) {
+    const Alarm &o = alarms_[i];
+    if (i == index || !o.used) continue;
+    if (o.hour == alarm.hour && o.minute == alarm.minute && (o.dayMask & alarm.dayMask) != 0) {
+      found = i;
+      break;
     }
   }
-  prefs_.end();
+  xSemaphoreGive(mutex_);
+  return found;
 }
 
 bool AlarmManager::checkDue(uint8_t hour, uint8_t minute, uint8_t dayMask, uint32_t nowMinuteToken,
-                             AlarmTrigger &outTrigger) {
+                            Alarm &out) {
   bool any = false;
-  outTrigger.fireLab1 = false;
-  outTrigger.fireLab2 = false;
-
   xSemaphoreTake(mutex_, portMAX_DELAY);
-  for (uint8_t i = 0; i < TOTAL_ALARM_SLOTS; i++) {
+  for (uint8_t i = 0; i < MAX_ALARMS; i++) {
     Alarm &a = alarms_[i];
-    if (!a.enabled) continue;
+    if (!a.used || !a.enabled || a.pending) continue; // pending = not approved yet
     if (a.hour != hour || a.minute != minute) continue;
     if ((a.dayMask & dayMask) == 0) continue;
     if (lastFiredMinuteToken_[i] == nowMinuteToken) continue; // already fired this exact minute
 
     lastFiredMinuteToken_[i] = nowMinuteToken;
+    // Duplicate schedules are refused when saving, so normally only one matches; if more
+    // ever did, the first one's chime/label is used.
+    if (!any) out = a;
     any = true;
-    if (a.target == TARGET_LAB1) {
-      outTrigger.fireLab1 = true;
-      outTrigger.alarmLab1 = a; // copy while locked; see AlarmTrigger comment
-    }
-    if (a.target == TARGET_LAB2) {
-      outTrigger.fireLab2 = true;
-      outTrigger.alarmLab2 = a; // copy while locked; see AlarmTrigger comment
-    }
   }
   xSemaphoreGive(mutex_);
   return any;
-}
-
-bool AlarmManager::findNextAlarm(uint8_t forLabIndex, uint8_t curHour, uint8_t curMinute,
-                                  uint8_t curDayMask, Alarm &outAlarm, uint16_t &outMinutesUntil) const {
-  int16_t curMinuteOfDay = (int16_t)curHour * 60 + curMinute;
-  int bestDelta = INT16_MAX;
-  bool found = false;
-  AlarmTarget wantedA = (forLabIndex == 0) ? TARGET_LAB1 : TARGET_LAB2;
-
-  xSemaphoreTake(mutex_, portMAX_DELAY);
-  for (uint8_t i = 0; i < TOTAL_ALARM_SLOTS; i++) {
-    const Alarm &a = alarms_[i];
-    if (!a.enabled) continue;
-    if (a.target != wantedA) continue;
-
-    // Search over the next 7 days for the nearest occurrence. curDayMask carries only
-    // today's single day-of-week bit; reconstruct that index to project future days.
-    uint8_t todayIndex = 0;
-    for (uint8_t b = 0; b < 7; b++) {
-      if (curDayMask & (1 << b)) { todayIndex = b; break; }
-    }
-
-    for (uint8_t dayOffset = 0; dayOffset < 7; dayOffset++) {
-      uint8_t candidateDow = (todayIndex + dayOffset) % 7;
-      if ((a.dayMask & (1 << candidateDow)) == 0) continue;
-
-      int16_t alarmMinuteOfDay = (int16_t)a.hour * 60 + a.minute;
-      int32_t delta;
-      if (dayOffset == 0) {
-        if (alarmMinuteOfDay <= curMinuteOfDay) continue; // today's slot already passed
-        delta = alarmMinuteOfDay - curMinuteOfDay;
-      } else {
-        delta = (int32_t)dayOffset * 24 * 60 + alarmMinuteOfDay - curMinuteOfDay;
-      }
-      if (delta < bestDelta) {
-        bestDelta = delta;
-        outAlarm = a;
-        found = true;
-      }
-      break; // only nearest occurrence per alarm needed per day scan iteration
-    }
-  }
-  xSemaphoreGive(mutex_);
-
-  if (found) outMinutesUntil = (uint16_t)bestDelta;
-  return found;
 }

@@ -1,14 +1,11 @@
 #include "ui_menu.h"
 
-// Comlab 1 and Comlab 2 alarms each get their own top-level entry (rather than a shared
-// "Manage Alarms" -> target-picker step) so the two labs are clearly separate, independently
-// reachable settings — matching how their alarms already ring independently.
-// Items 0/1 are placeholders: renderMainMenu() replaces them with "<lab name> Alarms" using
-// the names set from the web dashboard.
+// Item 0 is a placeholder: renderMainMenu() replaces it with "<lab name> Alarms" using the
+// name set from the Android app.
 static const char *const kMainMenuItems[] = {
-  "Comlab 1 Alarms", "Comlab 2 Alarms", "Time & Date", "Diagnostics", "Back to Clock"
+  "Alarms", "Time & Date", "Diagnostics", "Back to Clock"
 };
-#define MAIN_MENU_COUNT 5
+#define MAIN_MENU_COUNT 4
 
 static const char *const kTimeMenuItems[] = {
   "Timezone Offset", "12h / 24h Format", "Manual Set Time", "Back"
@@ -16,7 +13,7 @@ static const char *const kTimeMenuItems[] = {
 #define TIME_MENU_COUNT 4
 
 static const char *const kDiagMenuItems[] = {
-  "Test Speaker 1", "Test Speaker 2", "GPS Signal Monitor", "Brightness", "Volume", "Back"
+  "Test Speaker", "GPS Signal Monitor", "Brightness", "Volume", "Wi-Fi & Cloud", "Back"
 };
 #define DIAG_MENU_COUNT 6
 
@@ -34,16 +31,23 @@ static const char *const kChimeNames[] = {
 static const uint16_t kDurationOptions[] = ALARM_DURATION_OPTIONS_SEC;
 
 void UiMenu::begin(AlarmManager *alarms, TimeManager *time, BuzzerManager *buzzers,
-                    DisplayManager *display, LabNames *labNames) {
+                    DisplayManager *display, LabName *labName, WifiLink *network,
+                    CloudSync *cloud) {
   alarms_ = alarms;
   time_ = time;
   buzzers_ = buzzers;
   display_ = display;
-  labNames_ = labNames;
+  labName_ = labName;
+  network_ = network;
+  cloud_ = cloud;
 }
 
 void UiMenu::handleEvent(ButtonEvent evt, bool isRepeat) {
   if (evt == BTN_EVENT_NONE) return;
+  if (messageShowing()) {
+    if (!isRepeat) messageUntilMs_ = 0; // first press only dismisses the notice
+    return;
+  }
 
   if (isRepeat) {
     switch (screen_) {
@@ -56,6 +60,7 @@ void UiMenu::handleEvent(ButtonEvent evt, bool isRepeat) {
       case SCR_TIME_FORMAT:
       case SCR_DIAG_MENU:
       case SCR_DIAG_GPS:
+      case SCR_DIAG_WIFI:
         return; // menus/toggles: one step per press, never auto-scroll
       default: break;
     }
@@ -78,10 +83,16 @@ void UiMenu::handleEvent(ButtonEvent evt, bool isRepeat) {
     case SCR_DIAG_GPS: handleDiagGps(evt); break;
     case SCR_DIAG_BRIGHTNESS: handleDiagBrightness(evt); break;
     case SCR_DIAG_VOLUME: handleDiagVolume(evt); break;
+    case SCR_DIAG_WIFI: handleDiagWifi(evt); break;
   }
 }
 
 void UiMenu::render() {
+  if (messageShowing() && screen_ != SCR_CLOCK) {
+    const char *ptrs[2] = {message_[0], message_[1]};
+    display_->drawMenuLines("NOT SAVED", ptrs, 2, -1);
+    return;
+  }
   switch (screen_) {
     case SCR_CLOCK: return; // handled by main loop's clock drawing path
     case SCR_MAIN_MENU: renderMainMenu(); break;
@@ -97,6 +108,7 @@ void UiMenu::render() {
     case SCR_DIAG_GPS: renderDiagGps(); break;
     case SCR_DIAG_BRIGHTNESS: renderDiagBrightness(); break;
     case SCR_DIAG_VOLUME: renderDiagVolume(); break;
+    case SCR_DIAG_WIFI: renderDiagWifi(); break;
   }
 }
 
@@ -104,17 +116,13 @@ void UiMenu::render() {
 // Main menu
 // ---------------------------------------------------------------------------------------
 void UiMenu::renderMainMenu() {
-  char labLines[2][LAB_NAME_MAX_LEN + 8];
+  char alarmsLine[LAB_NAME_MAX_LEN + 8], name[LAB_NAME_MAX_LEN + 1];
   const char *items[MAIN_MENU_COUNT];
   for (uint8_t i = 0; i < MAIN_MENU_COUNT; i++) items[i] = kMainMenuItems[i];
-  for (uint8_t lab = 0; lab < 2; lab++) {
-    char name[LAB_NAME_MAX_LEN + 1];
-    labNames_->get(lab, name, sizeof(name));
-    snprintf(labLines[lab], sizeof(labLines[lab]), "%s Alarms", name);
-    items[lab] = labLines[lab];
-  }
-  display_->drawMenuLines(0, "MAIN MENU", items, MAIN_MENU_COUNT, cursor_);
-  display_->drawMenuLines(1, "MAIN MENU", items, MAIN_MENU_COUNT, cursor_);
+  labName_->get(name, sizeof(name));
+  snprintf(alarmsLine, sizeof(alarmsLine), "%s Alarms", name);
+  items[0] = alarmsLine;
+  display_->drawMenuLines("MAIN MENU", items, MAIN_MENU_COUNT, cursor_);
 }
 
 void UiMenu::handleMainMenu(ButtonEvent evt) {
@@ -124,11 +132,10 @@ void UiMenu::handleMainMenu(ButtonEvent evt) {
     case BTN_EVENT_BACK: goTo(SCR_CLOCK); break;
     case BTN_EVENT_SELECT:
       switch (cursor_) {
-        case 0: editTarget_ = TARGET_LAB1; goTo(SCR_ALARM_SLOT); break;
-        case 1: editTarget_ = TARGET_LAB2; goTo(SCR_ALARM_SLOT); break;
-        case 2: goTo(SCR_TIME_MENU); break;
-        case 3: goTo(SCR_DIAG_MENU); break;
-        case 4: goTo(SCR_CLOCK); break;
+        case 0: goTo(SCR_ALARM_SLOT); break;
+        case 1: goTo(SCR_TIME_MENU); break;
+        case 2: goTo(SCR_DIAG_MENU); break;
+        case 3: goTo(SCR_CLOCK); break;
       }
       break;
     default: break;
@@ -136,44 +143,41 @@ void UiMenu::handleMainMenu(ButtonEvent evt) {
 }
 
 // ---------------------------------------------------------------------------------------
-// Alarm slot -> edit wizard (target is picked directly from the main menu, see
-// UiMenu::handleMainMenu, so each lab's alarms are reached independently)
+// Alarm slot -> edit wizard
 // ---------------------------------------------------------------------------------------
-static void slotScreenTitle(LabNames *labNames, AlarmTarget target, char *out, size_t outLen) {
+static void slotScreenTitle(LabName *labName, char *out, size_t outLen) {
   char name[LAB_NAME_MAX_LEN + 1];
-  labNames->get(target == TARGET_LAB1 ? 0 : 1, name, sizeof(name));
+  labName->get(name, sizeof(name));
   snprintf(out, outLen, "%s SLOT", name);
 }
 
 void UiMenu::renderAlarmSlot() {
-  char lines[MAX_ALARMS_PER_LAB][24];
-  const char *ptrs[MAX_ALARMS_PER_LAB];
-  for (uint8_t i = 0; i < MAX_ALARMS_PER_LAB; i++) {
-    int idx = alarms_->slotIndexForTarget(editTarget_, i + 1);
+  char lines[MAX_ALARMS][24];
+  const char *ptrs[MAX_ALARMS];
+  for (uint8_t i = 0; i < MAX_ALARMS; i++) {
+    int idx = i;
     Alarm a = alarms_->getAlarm(idx);
-    if (a.enabled) {
-      snprintf(lines[i], sizeof(lines[i]), "%2d %02d:%02d %s", i + 1, a.hour, a.minute, a.label);
+    if (!a.used) {
+      snprintf(lines[i], sizeof(lines[i]), "%2d --:-- (free)", i + 1);
     } else {
-      snprintf(lines[i], sizeof(lines[i]), "%2d --:-- (off)", i + 1);
+      snprintf(lines[i], sizeof(lines[i]), "%2d %02d:%02d %s%s", i + 1, a.hour, a.minute,
+               a.pending ? "(wait) " : (a.enabled ? "" : "(off) "), a.label);
     }
     ptrs[i] = lines[i];
   }
   char title[LAB_NAME_MAX_LEN + 8];
-  slotScreenTitle(labNames_, editTarget_, title, sizeof(title));
-  display_->drawMenuLines(0, title, ptrs, MAX_ALARMS_PER_LAB, cursor_);
-  display_->drawMenuLines(1, title, ptrs, MAX_ALARMS_PER_LAB, cursor_);
+  slotScreenTitle(labName_, title, sizeof(title));
+  display_->drawMenuLines(title, ptrs, MAX_ALARMS, cursor_);
 }
 
 void UiMenu::handleAlarmSlot(ButtonEvent evt) {
   switch (evt) {
-    case BTN_EVENT_UP: cursor_ = (cursor_ + MAX_ALARMS_PER_LAB - 1) % MAX_ALARMS_PER_LAB; break;
-    case BTN_EVENT_DOWN: cursor_ = (cursor_ + 1) % MAX_ALARMS_PER_LAB; break;
+    case BTN_EVENT_UP: cursor_ = (cursor_ + MAX_ALARMS - 1) % MAX_ALARMS; break;
+    case BTN_EVENT_DOWN: cursor_ = (cursor_ + 1) % MAX_ALARMS; break;
     case BTN_EVENT_BACK: goTo(SCR_MAIN_MENU); break;
     case BTN_EVENT_SELECT: {
       editSlotUi_ = cursor_ + 1;
-      int idx = alarms_->slotIndexForTarget(editTarget_, editSlotUi_);
-      editBuffer_ = alarms_->getAlarm(idx);
-      editBuffer_.target = editTarget_;
+      editBuffer_ = alarms_->getAlarm(editSlotUi_ - 1);
       editField_ = FIELD_STATUS;
       // Find preset label index (defaults to 0 if custom/unmatched).
       editLabelIndex_ = 0;
@@ -211,8 +215,7 @@ void UiMenu::renderAlarmEdit() {
 
   char title[20];
   snprintf(title, sizeof(title), "EDIT ALARM %u", editSlotUi_);
-  display_->drawMenuLines(0, title, ptrs, 7, editField_ <= FIELD_LABEL ? editField_ : -1);
-  display_->drawMenuLines(1, title, ptrs, 7, editField_ <= FIELD_LABEL ? editField_ : -1);
+  display_->drawMenuLines(title, ptrs, 7, editField_ <= FIELD_LABEL ? editField_ : -1);
 }
 
 void UiMenu::handleAlarmEdit(ButtonEvent evt) {
@@ -273,11 +276,44 @@ void UiMenu::handleAlarmEdit(ButtonEvent evt) {
   if (evt == BTN_EVENT_SELECT && editField_ != FIELD_DAYS && editField_ != FIELD_LABEL) {
     editField_ = (AlarmEditField)(editField_ + 1);
     if (editField_ == FIELD_DONE) {
-      int idx = alarms_->slotIndexForTarget(editTarget_, editSlotUi_);
-      alarms_->saveAlarm(idx, editBuffer_);
-      goTo(SCR_ALARM_SLOT);
+      if (savePanelAlarm()) goTo(SCR_ALARM_SLOT);
     }
   }
+}
+
+bool UiMenu::savePanelAlarm() {
+  int idx = editSlotUi_ - 1;
+  if (idx < 0 || idx >= MAX_ALARMS) return true;
+  Alarm before = alarms_->getAlarm(idx);
+  // Walking through a free slot and leaving it OFF doesn't create an alarm.
+  if (!before.used && !editBuffer_.enabled) return true;
+
+  int clash = alarms_->findConflict(idx, editBuffer_);
+  if (clash >= 0) {
+    // Back to the editor on the hour so the time can be changed right away.
+    snprintf(message_[0], sizeof(message_[0]), "Same time as #%d", clash % MAX_ALARMS + 1);
+    snprintf(message_[1], sizeof(message_[1]), "%02u:%02u on same day", editBuffer_.hour,
+             editBuffer_.minute);
+    messageUntilMs_ = millis() + 3000;
+    goTo(SCR_ALARM_EDIT);
+    editField_ = FIELD_HOUR;
+    return false;
+  }
+  editBuffer_.used = true;
+  // Panel edits need a superintendent's approval in the app before they ring, like any edit
+  // made by someone who can't approve. Shown as "(wait)" in the slot list until then. Only
+  // switching an approved alarm on/off keeps its approval (the database does the same).
+  const bool sameSchedule = before.used && before.hour == editBuffer_.hour &&
+                            before.minute == editBuffer_.minute &&
+                            before.dayMask == editBuffer_.dayMask &&
+                            before.durationSec == editBuffer_.durationSec &&
+                            before.chime == editBuffer_.chime &&
+                            strncmp(before.label, editBuffer_.label, ALARM_LABEL_MAX_LEN) == 0;
+  editBuffer_.pending = sameSchedule ? before.pending : 1;
+  strlcpy(editBuffer_.editedBy, "panel", sizeof(editBuffer_.editedBy));
+  alarms_->saveAlarm(idx, editBuffer_);
+  if (cloud_) cloud_->notePanelAlarmEdit(idx); // the cloud records it in the history
+  return true;
 }
 
 void UiMenu::renderAlarmEditDays() {
@@ -289,8 +325,7 @@ void UiMenu::renderAlarmEditDays() {
     snprintf(lines[i], sizeof(lines[i]), "[%s] %s", on ? "X" : " ", dayLetters[i]);
     ptrs[i] = lines[i];
   }
-  display_->drawMenuLines(0, "TOGGLE DAYS", ptrs, 7, editDayCursor_);
-  display_->drawMenuLines(1, "TOGGLE DAYS", ptrs, 7, editDayCursor_);
+  display_->drawMenuLines("TOGGLE DAYS", ptrs, 7, editDayCursor_);
 }
 
 void UiMenu::handleAlarmEditDays(ButtonEvent evt) {
@@ -306,8 +341,7 @@ void UiMenu::handleAlarmEditDays(ButtonEvent evt) {
 void UiMenu::renderAlarmEditLabel() {
   const char *ptrs[LABEL_PRESET_COUNT];
   for (uint8_t i = 0; i < LABEL_PRESET_COUNT; i++) ptrs[i] = kLabelPresets[i];
-  display_->drawMenuLines(0, "SELECT LABEL", ptrs, LABEL_PRESET_COUNT, editLabelIndex_);
-  display_->drawMenuLines(1, "SELECT LABEL", ptrs, LABEL_PRESET_COUNT, editLabelIndex_);
+  display_->drawMenuLines("SELECT LABEL", ptrs, LABEL_PRESET_COUNT, editLabelIndex_);
 }
 
 void UiMenu::handleAlarmEditLabel(ButtonEvent evt) {
@@ -318,9 +352,7 @@ void UiMenu::handleAlarmEditLabel(ButtonEvent evt) {
       strncpy(editBuffer_.label, kLabelPresets[editLabelIndex_], ALARM_LABEL_MAX_LEN - 1);
       editBuffer_.label[ALARM_LABEL_MAX_LEN - 1] = '\0';
       editField_ = (AlarmEditField)(FIELD_LABEL + 1);
-      int idx = alarms_->slotIndexForTarget(editTarget_, editSlotUi_);
-      alarms_->saveAlarm(idx, editBuffer_);
-      goTo(SCR_ALARM_SLOT);
+      if (savePanelAlarm()) goTo(SCR_ALARM_SLOT);
       break;
     }
     case BTN_EVENT_BACK:
@@ -335,8 +367,7 @@ void UiMenu::handleAlarmEditLabel(ButtonEvent evt) {
 // Time & Date menu
 // ---------------------------------------------------------------------------------------
 void UiMenu::renderTimeMenu() {
-  display_->drawMenuLines(0, "TIME & DATE", kTimeMenuItems, TIME_MENU_COUNT, cursor_);
-  display_->drawMenuLines(1, "TIME & DATE", kTimeMenuItems, TIME_MENU_COUNT, cursor_);
+  display_->drawMenuLines("TIME & DATE", kTimeMenuItems, TIME_MENU_COUNT, cursor_);
 }
 
 void UiMenu::handleTimeMenu(ButtonEvent evt) {
@@ -365,8 +396,7 @@ void UiMenu::renderTimeTz() {
   int16_t off = time_->timezoneOffsetMinutes();
   snprintf(line, sizeof(line), "UTC%+03d:%02d", off / 60, abs(off % 60));
   const char *ptrs[1] = { line };
-  display_->drawMenuLines(0, "TIMEZONE (SEL=OK)", ptrs, 1, 0);
-  display_->drawMenuLines(1, "TIMEZONE (SEL=OK)", ptrs, 1, 0);
+  display_->drawMenuLines("TIMEZONE (SEL=OK)", ptrs, 1, 0);
 }
 
 void UiMenu::handleTimeTz(ButtonEvent evt) {
@@ -383,8 +413,7 @@ void UiMenu::handleTimeTz(ButtonEvent evt) {
 void UiMenu::renderTimeFormat() {
   const char *line = time_->use12HourFormat() ? "12-Hour Format" : "24-Hour Format";
   const char *ptrs[1] = { line };
-  display_->drawMenuLines(0, "TIME FORMAT", ptrs, 1, 0);
-  display_->drawMenuLines(1, "TIME FORMAT", ptrs, 1, 0);
+  display_->drawMenuLines("TIME FORMAT", ptrs, 1, 0);
 }
 
 void UiMenu::handleTimeFormat(ButtonEvent evt) {
@@ -408,8 +437,7 @@ void UiMenu::renderTimeManual() {
   snprintf(lines[3], sizeof(lines[3]), "Hour:   %02d", manualEdit_.hour());
   snprintf(lines[4], sizeof(lines[4]), "Minute: %02d", manualEdit_.minute());
   for (uint8_t i = 0; i < 5; i++) ptrs[i] = lines[i];
-  display_->drawMenuLines(0, "MANUAL SET TIME", ptrs, 5, manualField_);
-  display_->drawMenuLines(1, "MANUAL SET TIME", ptrs, 5, manualField_);
+  display_->drawMenuLines("MANUAL SET TIME", ptrs, 5, manualField_);
 }
 
 static uint8_t daysInMonth(int year, int month) {
@@ -456,8 +484,7 @@ void UiMenu::handleTimeManual(ButtonEvent evt) {
 // Diagnostics menu
 // ---------------------------------------------------------------------------------------
 void UiMenu::renderDiagMenu() {
-  display_->drawMenuLines(0, "DIAGNOSTICS", kDiagMenuItems, DIAG_MENU_COUNT, cursor_);
-  display_->drawMenuLines(1, "DIAGNOSTICS", kDiagMenuItems, DIAG_MENU_COUNT, cursor_);
+  display_->drawMenuLines("DIAGNOSTICS", kDiagMenuItems, DIAG_MENU_COUNT, cursor_);
 }
 
 void UiMenu::handleDiagMenu(ButtonEvent evt) {
@@ -467,11 +494,11 @@ void UiMenu::handleDiagMenu(ButtonEvent evt) {
     case BTN_EVENT_BACK: goTo(SCR_MAIN_MENU); break;
     case BTN_EVENT_SELECT:
       switch (cursor_) {
-        case 0: buzzers_->requestTestBeep(0); break;
-        case 1: buzzers_->requestTestBeep(1); break;
-        case 2: goTo(SCR_DIAG_GPS); break;
-        case 3: goTo(SCR_DIAG_BRIGHTNESS); break;
-        case 4: goTo(SCR_DIAG_VOLUME); break;
+        case 0: buzzers_->requestTestBeep(); break;
+        case 1: goTo(SCR_DIAG_GPS); break;
+        case 2: goTo(SCR_DIAG_BRIGHTNESS); break;
+        case 3: goTo(SCR_DIAG_VOLUME); break;
+        case 4: goTo(SCR_DIAG_WIFI); break;
         case 5: goTo(SCR_MAIN_MENU); break;
       }
       break;
@@ -492,8 +519,7 @@ void UiMenu::renderDiagGps() {
     snprintf(lines[2], sizeof(lines[2]), "Signal: %.1f HDOP", hdop);
   }
   ptrs[0] = lines[0]; ptrs[1] = lines[1]; ptrs[2] = lines[2];
-  display_->drawMenuLines(0, "GPS MONITOR (BACK)", ptrs, 3, -1);
-  display_->drawMenuLines(1, "GPS MONITOR (BACK)", ptrs, 3, -1);
+  display_->drawMenuLines("GPS MONITOR (BACK)", ptrs, 3, -1);
 }
 
 void UiMenu::handleDiagGps(ButtonEvent evt) {
@@ -504,8 +530,7 @@ void UiMenu::renderDiagBrightness() {
   char line[24];
   snprintf(line, sizeof(line), "Brightness: %u", display_->getBrightness());
   const char *ptrs[1] = { line };
-  display_->drawMenuLines(0, "BRIGHTNESS", ptrs, 1, 0);
-  display_->drawMenuLines(1, "BRIGHTNESS", ptrs, 1, 0);
+  display_->drawMenuLines("BRIGHTNESS", ptrs, 1, 0);
 }
 
 void UiMenu::handleDiagBrightness(ButtonEvent evt) {
@@ -529,8 +554,7 @@ void UiMenu::renderDiagVolume() {
   char line[24];
   snprintf(line, sizeof(line), "Volume: %u%%", buzzers_->volume());
   const char *ptrs[1] = { line };
-  display_->drawMenuLines(0, "VOLUME (SEL=TEST)", ptrs, 1, 0);
-  display_->drawMenuLines(1, "VOLUME (SEL=TEST)", ptrs, 1, 0);
+  display_->drawMenuLines("VOLUME (SEL=TEST)", ptrs, 1, 0);
 }
 
 void UiMenu::handleDiagVolume(ButtonEvent evt) {
@@ -538,9 +562,38 @@ void UiMenu::handleDiagVolume(ButtonEvent evt) {
   switch (evt) {
     case BTN_EVENT_UP: buzzers_->setVolume(v >= 95 ? 100 : v + 5); break;
     case BTN_EVENT_DOWN: buzzers_->setVolume(v <= 5 ? 0 : v - 5); break;
-    // SELECT plays a test tone on Comlab 1's speaker at the current volume.
-    case BTN_EVENT_SELECT: buzzers_->requestTestBeep(0); break;
+    // SELECT plays a test tone at the current volume.
+    case BTN_EVENT_SELECT: buzzers_->requestTestBeep(); break;
     case BTN_EVENT_BACK: goTo(SCR_DIAG_MENU); break;
     default: break;
   }
+}
+
+// Wi-Fi & Cloud status: which hotspot, the IP, and whether Supabase check-ins work.
+void UiMenu::renderDiagWifi() {
+  char lines[4][24];
+  const char *ptrs[4];
+  char ssid[33], ip[16];
+  network_->ssid(ssid, sizeof(ssid));
+  network_->ipString(ip, sizeof(ip));
+  snprintf(lines[0], sizeof(lines[0]), "Net: %s", ssid);
+  if (network_->isConnected()) snprintf(lines[1], sizeof(lines[1]), "IP: %s", ip);
+  else snprintf(lines[1], sizeof(lines[1]), "Connecting...");
+  switch (cloud_->state()) {
+    case CLOUD_NO_WIFI: snprintf(lines[2], sizeof(lines[2]), "Cloud: no Wi-Fi"); break;
+    case CLOUD_CONNECTING: snprintf(lines[2], sizeof(lines[2]), "Cloud: connecting"); break;
+    case CLOUD_OK:
+      snprintf(lines[2], sizeof(lines[2]), "Cloud: OK %lds", (long)cloud_->secondsSinceSync());
+      break;
+    case CLOUD_ERROR: snprintf(lines[2], sizeof(lines[2]), "Cloud: ERROR"); break;
+    case CLOUD_AUTH_ERROR: snprintf(lines[2], sizeof(lines[2]), "Cloud: BAD KEY"); break;
+  }
+  snprintf(lines[3], sizeof(lines[3]), network_->isSetupApActive() ? "Setup: 192.168.4.1"
+                                                                   : "Setup AP: off");
+  for (uint8_t i = 0; i < 4; i++) ptrs[i] = lines[i];
+  display_->drawMenuLines("WI-FI (BACK)", ptrs, 4, -1);
+}
+
+void UiMenu::handleDiagWifi(ButtonEvent evt) {
+  if (evt == BTN_EVENT_BACK || evt == BTN_EVENT_SELECT) goTo(SCR_DIAG_MENU);
 }
