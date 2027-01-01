@@ -195,7 +195,7 @@ enum ChimeStyle : uint8_t {
 // reach Supabase). Turn on a phone hotspot (or use the lab router) with these credentials, or
 // enter different ones on the setup page below, which stores them in NVS.
 #define WIFI_DEFAULT_SSID "Chronos-Hotspot"
-#define WIFI_DEFAULT_PASSWORD "chronos123"
+// WIFI_DEFAULT_PASSWORD is in secrets.h.
 #define WIFI_HOSTNAME "chronos"
 #define WIFI_TX_POWER WIFI_POWER_11dBm // lower = less supply sag; raise for more range
 // If the hotspot can't be joined for this long, the board also opens its own setup network.
@@ -204,7 +204,7 @@ enum ChimeStyle : uint8_t {
 // it's connected.
 #define WIFI_CONNECT_TIMEOUT_MS 30000UL
 #define WIFI_SETUP_AP_SSID "Chronos-Setup"
-#define WIFI_SETUP_AP_PASSWORD "chronos123" // 8+ chars (WPA2)
+// WIFI_SETUP_AP_PASSWORD is in secrets.h.
 
 // =====================================================================================
 // SUPABASE (cloud backend: users, roles, alarms, history)
@@ -215,9 +215,10 @@ enum ChimeStyle : uint8_t {
 #define SUPABASE_URL "https://yxofthmildhbgoxbnfva.supabase.co"
 #define SUPABASE_ANON_KEY "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Inl4b2Z0aG1pbGRoYmdveGJuZnZhIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTg3MzgwNzYsImV4cCI6MjExNDMxNDA3Nn0.AC7jm3j_5TeT5lmL18lq4VLRb4GcgExVVWADprutUew"
 #define CHRONOS_DEVICE_ID "comlab-clock-1"
-// CHRONOS_DEVICE_KEY (the clock's secret) lives in secrets.h, which Git ignores.
+// CHRONOS_DEVICE_KEY (the clock's secret) and the Wi-Fi passwords live in secrets.h, which
+// Git ignores.
 #if !__has_include("secrets.h")
-#error "Copy include/secrets.example.h to include/secrets.h and set CHRONOS_DEVICE_KEY"
+#error "Copy include/secrets.example.h to include/secrets.h and fill it in"
 #endif
 #include "secrets.h"
 #include "root_ca.h" // verifies Supabase's HTTPS certificate

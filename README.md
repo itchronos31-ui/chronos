@@ -69,7 +69,9 @@ In `include/config.h` set:
 
 | Setting | Value |
 | :--- | :--- |
-| `WIFI_DEFAULT_SSID` / `WIFI_DEFAULT_PASSWORD` | The hotspot the clock should join (it needs internet through it) |
+| `WIFI_DEFAULT_SSID` | The hotspot the clock should join (it needs internet through it) |
+| `WIFI_DEFAULT_PASSWORD` | Its password. Goes in `include/secrets.h` |
+| `WIFI_SETUP_AP_PASSWORD` | Your own password (8+ characters) for the clock's setup network. Goes in `include/secrets.h` |
 | `SUPABASE_URL` / `SUPABASE_ANON_KEY` | From step 7 |
 | `CHRONOS_DEVICE_ID` | The id from step 6 |
 | `CHRONOS_DEVICE_KEY` | The secret from step 6. Goes in `include/secrets.h` (copy `include/secrets.example.h`), which Git ignores |
@@ -78,7 +80,7 @@ Then build and flash (see *Build & Flash* below). **Diagnostics → Wi-Fi & Clou
 shows the network, IP and whether check-ins work (`Cloud: OK 3s` / `ERROR` / `BAD KEY`).
 
 **Changing the hotspot without reflashing:** if the clock can't join its hotspot for 30 s, it
-opens its own network **`Chronos-Setup`** (password `chronos123`). Join it from a phone, open
+opens its own network **`Chronos-Setup`** (password: `WIFI_SETUP_AP_PASSWORD`). Join it from a phone, open
 `http://192.168.4.1` (most phones pop it up automatically), enter the new hotspot name and
 password, and the clock restarts onto it.
 
